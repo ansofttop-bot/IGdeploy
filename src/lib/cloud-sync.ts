@@ -305,7 +305,27 @@ function subscribeDualOwnerCollection(
     if (disposed || !activeUid) return;
 
     const qSnake = query(collection(db, collectionName), where("user_id", "==", activeUid));
-    const qCamel = query(collection(db, collectionName), where("userId", "==", activeUid));
+    const attachCamelFallback = () => {
+      if (disposed || unsubCamel) return;
+      const qCamel = query(collection(db, collectionName), where("userId", "==", activeUid));
+      unsubCamel = onSnapshot(
+        qCamel,
+        (snap) => {
+          camelMap.clear();
+          for (const d of snap.docs) {
+            camelMap.set(d.id, d.data() as Record<string, any>);
+          }
+          camelReady = true;
+          emit();
+        },
+        (err) => {
+          camelFailed = true;
+          if (snakeFailed && onError) {
+            onError(err);
+          }
+        },
+      );
+    };
 
     unsubSnake = onSnapshot(
       qSnake,
@@ -315,10 +335,15 @@ function subscribeDualOwnerCollection(
           snakeMap.set(d.id, d.data() as Record<string, any>);
         }
         snakeReady = true;
+        // Only open legacy userId listener if primary user_id returned zero docs
+        if (snap.empty && !unsubCamel) {
+          attachCamelFallback();
+        }
         emit();
       },
       (err) => {
         snakeFailed = true;
+        attachCamelFallback();
         if (camelFailed && onError) {
           onError(err);
         } else {
@@ -326,24 +351,6 @@ function subscribeDualOwnerCollection(
             handleFirestoreError(err, OperationType.LIST, collectionName);
           } catch {
           }
-        }
-      },
-    );
-
-    unsubCamel = onSnapshot(
-      qCamel,
-      (snap) => {
-        camelMap.clear();
-        for (const d of snap.docs) {
-          camelMap.set(d.id, d.data() as Record<string, any>);
-        }
-        camelReady = true;
-        emit();
-      },
-      (err) => {
-        camelFailed = true;
-        if (snakeFailed && onError) {
-          onError(err);
         }
       },
     );
@@ -1353,6 +1360,44 @@ export async function migrateLocalDataToCloud(
 
   const existingPromise = migrationInFlight.get(uid);
   if (existingPromise) return existingPromise;
+
+  // Fast-path: inspect localStorage BEFORE touching Firestore so new/clean devices perform 0 scans
+  if (!opts?.force) {
+    let hasAnyLocalData = false;
+    try {
+      for (const k of [
+        "igseek:guest-projects",
+        "igseek:local_db:projects",
+        "igseek:guest-store",
+        "igseek:local_db:chats",
+        "igseek:local_db:chat_messages",
+        FLOW_LIBRARY_KEY,
+      ]) {
+        const val = window.localStorage.getItem(k);
+        if (val && val.length > 4 && val !== "[]" && val !== "{}") {
+          hasAnyLocalData = true;
+          break;
+        }
+      }
+      if (!hasAnyLocalData) {
+        for (let i = 0; i < window.localStorage.length; i++) {
+          const k = window.localStorage.key(i);
+          if (k && k.startsWith(ENGINE_PROJ_PREFIX)) {
+            hasAnyLocalData = true;
+            break;
+          }
+        }
+      }
+    } catch {
+      hasAnyLocalData = false;
+    }
+    if (!hasAnyLocalData) {
+      try {
+        window.localStorage.setItem(markerKey, "1");
+      } catch {}
+      return empty;
+    }
+  }
 
   const task = (async (): Promise<MigrationSummary> => {
     const activeUid = await waitForCloudAuth(uid);

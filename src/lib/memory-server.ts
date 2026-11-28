@@ -263,8 +263,8 @@ function getMemoryCacheStore(): MemoryCacheStore {
   return g.__igseekMemoryCache;
 }
 
-const MEMORY_CACHE_FRESH_MS = 30_000;
-const MEMORY_CACHE_STALE_MS = 5 * 60_000;
+const MEMORY_CACHE_FRESH_MS = 120_000;
+const MEMORY_CACHE_STALE_MS = 15 * 60_000;
 
 export function invalidateMemoryCache(userId?: string): void {
   const store = getMemoryCacheStore();
@@ -300,24 +300,37 @@ async function fetchMemoriesFromFirestore(userId: string, token: string): Promis
         }),
       }) as Promise<Array<{ document?: { name?: string; fields?: Record<string, any>; createTime?: string } }>>;
 
-    const [snakeRes, camelRes] = await Promise.allSettled([
-      runOwnerQuery("user_id"),
-      runOwnerQuery("userId"),
-    ]);
-
-    if (snakeRes.status === "rejected" && camelRes.status === "rejected") {
-      throw snakeRes.reason;
+    let snakeRows: Array<{ document?: { name?: string; fields?: Record<string, any>; createTime?: string } }> = [];
+    let snakeErr: unknown = null;
+    try {
+      snakeRows = (await runOwnerQuery("user_id")) || [];
+    } catch (err) {
+      snakeErr = err;
     }
 
     const byId = new Map<string, MemoryRow>();
-    for (const res of [snakeRes, camelRes]) {
-      if (res.status !== "fulfilled" || !Array.isArray(res.value)) continue;
-      for (const r of res.value) {
-        if (!r.document?.name) continue;
-        const row = docToMemoryRow(r.document);
-        if (row.id && !byId.has(row.id)) {
-          byId.set(row.id, row);
+    for (const r of snakeRows) {
+      if (!r.document?.name) continue;
+      const row = docToMemoryRow(r.document);
+      if (row.id && !byId.has(row.id)) {
+        byId.set(row.id, row);
+      }
+    }
+
+    // Only run legacy userId fallback if user_id returned empty or errored
+    if (byId.size === 0) {
+      try {
+        const camelRows = (await runOwnerQuery("userId")) || [];
+        for (const r of camelRows) {
+          if (!r.document?.name) continue;
+          const row = docToMemoryRow(r.document);
+          if (row.id && !byId.has(row.id)) {
+            byId.set(row.id, row);
+          }
         }
+      } catch (camelErr) {
+        if (snakeErr) throw snakeErr;
+        throw camelErr;
       }
     }
 

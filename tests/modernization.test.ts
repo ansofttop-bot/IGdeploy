@@ -51,7 +51,9 @@ import {
   resetProHourlyImageTracker,
 } from "../src/lib/photo-limits-server";
 import {
+  COMPENSATION_45D_KEY_HASHES,
   PRO_LICENSE_KEY_HASHES,
+  getLicenseKeyDurationDays,
   hashLicenseKey,
   isValidLicenseKeyFormat,
   normalizeLicenseKey,
@@ -61,6 +63,7 @@ import {
   PRO_DURATION_DAYS,
   redeemLicenseKey,
   resetLocalLicenseKeyTestState,
+  resolveEffectiveUserTier,
   signSubscriptionProof,
   verifySubscriptionProof,
 } from "../src/lib/subscription-server";
@@ -346,10 +349,15 @@ test("Subscription HMAC Proof: bound strictly to owner UID and rejects tampering
   assert.equal(verifySubscriptionProof(`${proof}x`, "uid_owner_1"), null);
 });
 
-test("License Keys: contains 45 unique SHA-256 hashes, activates 30-day Pro once, then permanently dies", async () => {
-  assert.equal(PRO_LICENSE_KEY_HASHES.size, 45);
+test("License Keys: contains 68 unique SHA-256 hashes (65 x 30d + 3 x 45d), activates once, then permanently dies", async () => {
+  assert.equal(PRO_LICENSE_KEY_HASHES.size, 68);
+  assert.equal(COMPENSATION_45D_KEY_HASHES.size, 3);
   for (const h of PRO_LICENSE_KEY_HASHES) {
     assert.match(h, /^[a-f0-9]{64}$/);
+  }
+  for (const h of COMPENSATION_45D_KEY_HASHES) {
+    assert.equal(PRO_LICENSE_KEY_HASHES.has(h), true);
+    assert.equal(getLicenseKeyDurationDays(h), 45);
   }
 
   // Normalization & format check
@@ -375,6 +383,12 @@ test("License Keys: contains 45 unique SHA-256 hashes, activates 30-day Pro once
   assert.equal(first.subscription.plan, "pro");
   assert.equal(first.subscription.durationDays, PRO_DURATION_DAYS);
   assert.equal(first.subscription.daysLeft, 30);
+  assert.ok(first.subscription.proof);
+
+  // Fast-path tier resolution succeeds immediately from signed proof
+  const tierFast = await resolveEffectiveUserTier(user1, first.subscription.proof);
+  assert.equal(tierFast.isPro, true);
+  assert.equal(tierFast.tier, "pro");
 
   // Second attempt by ANY user fails permanently with 409 (key is dead!)
   await assert.rejects(

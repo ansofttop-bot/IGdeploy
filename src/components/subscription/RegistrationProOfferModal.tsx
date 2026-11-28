@@ -52,10 +52,11 @@ export function RegistrationProOfferModal({
       }
       const res = await redeemLicenseKey(token, clean, uid);
       onSubscriptionChange?.(res.subscription);
+      const grantedDays = res.subscription.durationDays || 30;
       toast.success(
         res.recovered
           ? "Подписка IGseek Pro по этому ключу успешно восстановлена!"
-          : "Ключ активирован — IGseek Pro подключён на 30 дней!",
+          : `Ключ активирован — IGseek Pro подключён на ${grantedDays} дней!`,
       );
       onDismiss();
     } catch (err: any) {

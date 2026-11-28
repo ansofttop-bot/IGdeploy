@@ -2,9 +2,11 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import firebaseConfig from "../../firebase-applet-config.json";
+import { getPostgresPool, isPostgresConfigured } from "../db/postgres";
 import { getWritableDataDir } from "./server-data-dir";
 import type { AuthedUser } from "./memory-server";
 import {
+  getLicenseKeyDurationDays,
   hashLicenseKey,
   isKnownLicenseKeyHash,
   isValidLicenseKeyFormat,
@@ -13,6 +15,7 @@ import {
 
 export const PRO_DURATION_DAYS = 30;
 export const PRO_DURATION_MS = PRO_DURATION_DAYS * 24 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 const REDEEMED_KEYS_FILE = path.join(getWritableDataDir(), "redeemed-license-keys.json");
 
@@ -49,6 +52,7 @@ interface SignedProofPayload {
   txnId: string;
   startedAt: number;
   expiresAt: number;
+  durationDays?: number;
 }
 
 interface LocalRedeemedRecord {
@@ -97,9 +101,19 @@ const LEGACY_FALLBACK_SECRET = crypto
 
 const TIER_CACHE = new Map<
   string,
-  { isPro: boolean; expiresAtMs: number; startedAtMs?: number; txnId?: string; proof?: string; checkedAt: number }
+  {
+    isPro: boolean;
+    expiresAtMs: number;
+    startedAtMs?: number;
+    durationDays?: number;
+    txnId?: string;
+    proof?: string;
+    checkedAt: number;
+  }
 >();
-const TIER_CACHE_TTL_MS = 45_000;
+const TIER_CACHE_TTL_MS = 120_000;
+const SELF_HEAL_COOLDOWN = new Map<string, number>();
+const SELF_HEAL_COOLDOWN_MS = 15 * 60 * 1000;
 
 // In-memory lock set + failed-attempt sliding window limiter (10 failures / 15 min)
 const IN_MEMORY_REDEEMED = new Set<string>();
@@ -107,6 +121,48 @@ const IN_FLIGHT_KEYS = new Set<string>();
 const FAILED_ATTEMPTS = new Map<string, number[]>();
 const RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
 const RATE_LIMIT_MAX_FAILURES = 10;
+
+let pgTablesInitPromise: Promise<void> | null = null;
+
+async function ensurePostgresSubTables(): Promise<boolean> {
+  if (!isPostgresConfigured()) return false;
+  if (!pgTablesInitPromise) {
+    pgTablesInitPromise = (async () => {
+      const pool = getPostgresPool();
+      await pool.query(`
+        CREATE TABLE IF NOT EXISTS igseek_redeemed_keys (
+          key_hash TEXT PRIMARY KEY,
+          redeemed_by TEXT NOT NULL,
+          redeemed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          duration_days INTEGER NOT NULL DEFAULT 30
+        );
+      `);
+      await pool.query(`
+        CREATE TABLE IF NOT EXISTS igseek_user_subscriptions (
+          user_id TEXT PRIMARY KEY,
+          plan TEXT NOT NULL DEFAULT 'free',
+          status TEXT NOT NULL DEFAULT 'free',
+          started_at TIMESTAMPTZ,
+          expires_at TIMESTAMPTZ,
+          txn_id TEXT,
+          duration_days INTEGER NOT NULL DEFAULT 30,
+          proof TEXT,
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+      `);
+    })().catch((err) => {
+      pgTablesInitPromise = null;
+      throw err;
+    });
+  }
+  try {
+    await pgTablesInitPromise;
+    return true;
+  } catch (err) {
+    console.warn("[subscription-pg] Schema init skipped:", err);
+    return false;
+  }
+}
 
 function getSigningSecret(): string {
   const explicit = (process.env.SUBSCRIPTION_SIGNING_SECRET || "").trim();
@@ -175,6 +231,23 @@ export function verifySubscriptionProof(
   }
 }
 
+function resolveDurationDays(
+  startedAtIso: string | null,
+  expiresAtIso: string | null,
+  explicitDays?: number | null,
+): number {
+  if (explicitDays && Number.isFinite(explicitDays) && explicitDays >= 1) {
+    return Math.round(explicitDays);
+  }
+  if (startedAtIso && expiresAtIso) {
+    const diffMs = Date.parse(expiresAtIso) - Date.parse(startedAtIso);
+    if (Number.isFinite(diffMs) && diffMs >= 40 * DAY_MS) {
+      return 45;
+    }
+  }
+  return PRO_DURATION_DAYS;
+}
+
 // ---------- Sliding-window brute-force protection ----------
 function checkRateLimit(actorKey: string, now = Date.now()): void {
   const existing = FAILED_ATTEMPTS.get(actorKey) || [];
@@ -215,7 +288,7 @@ function writeLocalRedeemedStore(store: Record<string, LocalRedeemedRecord>): vo
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(REDEEMED_KEYS_FILE, JSON.stringify(store, null, 2), "utf-8");
   } catch {
-    // Non-fatal on read-only serverless FS; Firestore redeemed_keys remains authoritative.
+    // Non-fatal on read-only serverless FS; Postgres / Firestore remains authoritative.
   }
 }
 
@@ -229,15 +302,44 @@ function isRedeemedLocally(keyHash: string): boolean {
   return false;
 }
 
-function markRedeemedLocally(keyHash: string, uid: string, redeemedAt: string): void {
+function markRedeemedLocally(
+  keyHash: string,
+  uid: string,
+  redeemedAt: string,
+  durationDays = PRO_DURATION_DAYS,
+): void {
   IN_MEMORY_REDEEMED.add(keyHash);
   const store = readLocalRedeemedStore();
   store[keyHash] = {
     redeemedBy: uid,
     redeemedAt,
-    durationDays: PRO_DURATION_DAYS,
+    durationDays,
   };
   writeLocalRedeemedStore(store);
+}
+
+function findActiveLocalSubscriptionForUser(uid: string, now = Date.now()): SignedProofPayload | null {
+  const store = readLocalRedeemedStore();
+  let best: SignedProofPayload | null = null;
+  for (const [keyHash, rec] of Object.entries(store)) {
+    if (!rec || rec.redeemedBy !== uid) continue;
+    const startedMs = Date.parse(rec.redeemedAt);
+    const days = rec.durationDays || getLicenseKeyDurationDays(keyHash);
+    if (!Number.isFinite(startedMs) || startedMs <= 0) continue;
+    const expiresMs = startedMs + days * DAY_MS;
+    if (expiresMs <= now) continue;
+    if (!best || expiresMs > best.expiresAt) {
+      best = {
+        uid,
+        plan: "pro",
+        txnId: `key_${keyHash.slice(0, 12)}`,
+        startedAt: startedMs,
+        expiresAt: expiresMs,
+        durationDays: days,
+      };
+    }
+  }
+  return best;
 }
 
 export function resetLocalLicenseKeyTestState(keyHash?: string): void {
@@ -298,7 +400,7 @@ async function fetchWithRetry(
       lastError = err;
       if (i === attempts - 1) throw err;
     }
-    const backoffMs = 180 * Math.pow(2, i) + Math.floor(Math.random() * 90);
+    const backoffMs = 200 * Math.pow(2, i) + Math.floor(Math.random() * 110);
     await new Promise((r) => setTimeout(r, backoffMs));
   }
   throw lastError instanceof Error ? lastError : new Error("Firestore request failed");
@@ -361,12 +463,29 @@ async function patchUserProfileFields(
         },
         body: JSON.stringify({ fields: encodedFields }),
       },
-      3,
+      4,
     );
     return res.ok;
   } catch {
     return false;
   }
+}
+
+function maybeBackgroundHealProfile(authed: AuthedUser, verified: SignedProofPayload, proof: string): void {
+  const now = Date.now();
+  const lastHeal = SELF_HEAL_COOLDOWN.get(authed.id) || 0;
+  if (now - lastHeal < SELF_HEAL_COOLDOWN_MS) return;
+  SELF_HEAL_COOLDOWN.set(authed.id, now);
+  void patchUserProfileFields(authed, {
+    plan: "pro",
+    subscription_status: "active",
+    subscription_started_at: new Date(verified.startedAt).toISOString(),
+    subscription_expires_at: new Date(verified.expiresAt).toISOString(),
+    subscription_txn_id: verified.txnId,
+    subscription_pending_txn_id: null,
+    subscription_proof: proof,
+    updated_at: new Date(now).toISOString(),
+  });
 }
 
 async function fetchRedeemedKeyRecord(
@@ -388,7 +507,9 @@ async function fetchRedeemedKeyRecord(
     if (!doc.fields) return null;
     const redeemedBy = String(decodeFirestoreField(doc.fields.redeemedBy) || "");
     const redeemedAt = String(decodeFirestoreField(doc.fields.redeemedAt) || "");
-    const durationDays = Number(decodeFirestoreField(doc.fields.durationDays) || PRO_DURATION_DAYS);
+    const durationDays = Number(
+      decodeFirestoreField(doc.fields.durationDays) || getLicenseKeyDurationDays(keyHash),
+    );
     if (!redeemedBy) return null;
     return { redeemedBy, redeemedAt, durationDays };
   } catch {
@@ -399,15 +520,14 @@ async function fetchRedeemedKeyRecord(
 /**
  * Atomically claims a license key in Firestore via create-only POST
  * (`/redeemed_keys?documentId={keyHash}`).
- * Returns `{ alreadyOwnedBySelf, redeemedAt }` if the exact same user had already claimed this key
- * (allowing automatic recovery if their profile update previously failed under 429).
  */
 async function claimKeyAtomicallyInFirestore(
   authed: AuthedUser,
   keyHash: string,
   redeemedAt: string,
-): Promise<{ alreadyOwnedBySelf: boolean; originalRedeemedAt?: string }> {
-  if (!authed.isJwt || !PROJECT_ID) return { alreadyOwnedBySelf: false };
+  durationDays: number,
+): Promise<{ alreadyOwnedBySelf: boolean; originalRedeemedAt?: string; durationDays: number }> {
+  if (!authed.isJwt || !PROJECT_ID) return { alreadyOwnedBySelf: false, durationDays };
 
   let res: Response;
   try {
@@ -423,11 +543,11 @@ async function claimKeyAtomicallyInFirestore(
           fields: {
             redeemedBy: encodeFirestoreField(authed.id),
             redeemedAt: encodeFirestoreField(redeemedAt),
-            durationDays: encodeFirestoreField(PRO_DURATION_DAYS),
+            durationDays: encodeFirestoreField(durationDays),
           },
         }),
       },
-      3,
+      4,
     );
   } catch {
     throw new LicenseKeyError(
@@ -436,7 +556,7 @@ async function claimKeyAtomicallyInFirestore(
     );
   }
 
-  if (res.ok) return { alreadyOwnedBySelf: false };
+  if (res.ok) return { alreadyOwnedBySelf: false, durationDays };
 
   if (res.status === 409 || res.status === 403) {
     const existing = await fetchRedeemedKeyRecord(authed, keyHash);
@@ -445,13 +565,19 @@ async function claimKeyAtomicallyInFirestore(
         return {
           alreadyOwnedBySelf: true,
           originalRedeemedAt: existing.redeemedAt || redeemedAt,
+          durationDays: existing.durationDays || durationDays,
         };
       }
-      markRedeemedLocally(keyHash, existing.redeemedBy, existing.redeemedAt || redeemedAt);
+      markRedeemedLocally(
+        keyHash,
+        existing.redeemedBy,
+        existing.redeemedAt || redeemedAt,
+        existing.durationDays || durationDays,
+      );
       throw new LicenseKeyError("Этот ключ уже был использован другим аккаунтом.", 409);
     }
     if (res.status === 409) {
-      markRedeemedLocally(keyHash, "already_used", redeemedAt);
+      markRedeemedLocally(keyHash, "already_used", redeemedAt, durationDays);
       throw new LicenseKeyError("Этот ключ уже был использован.", 409);
     }
     throw new LicenseKeyError(
@@ -473,11 +599,238 @@ async function claimKeyAtomicallyInFirestore(
   );
 }
 
+// ---------- PostgreSQL durable store (when POSTGRES_URL / DATABASE_URL is configured) ----------
+async function pgGetUserSubscription(uid: string): Promise<SignedProofPayload | null> {
+  if (!(await ensurePostgresSubTables())) return null;
+  try {
+    const pool = getPostgresPool();
+    const { rows } = await pool.query(
+      `SELECT plan, status, started_at, expires_at, txn_id, duration_days, proof
+       FROM igseek_user_subscriptions
+       WHERE user_id = $1
+       LIMIT 1`,
+      [uid],
+    );
+    const row = rows[0];
+    if (!row || !row.expires_at) return null;
+    const verified = row.proof ? verifySubscriptionProof(String(row.proof), uid) : null;
+    if (verified) return verified;
+    const startedMs = row.started_at ? new Date(row.started_at).getTime() : Date.now();
+    const expiresMs = new Date(row.expires_at).getTime();
+    if (!Number.isFinite(expiresMs)) return null;
+    return {
+      uid,
+      plan: "pro",
+      txnId: String(row.txn_id || "pro"),
+      startedAt: Number.isFinite(startedMs) ? startedMs : expiresMs - PRO_DURATION_MS,
+      expiresAt: expiresMs,
+      durationDays: Number(row.duration_days || PRO_DURATION_DAYS),
+    };
+  } catch (err) {
+    console.warn("[subscription-pg] Read error:", err);
+    return null;
+  }
+}
+
+async function pgUpsertUserSubscription(payload: SignedProofPayload, proof: string): Promise<void> {
+  if (!(await ensurePostgresSubTables())) return;
+  try {
+    const pool = getPostgresPool();
+    const days = resolveDurationDays(
+      new Date(payload.startedAt).toISOString(),
+      new Date(payload.expiresAt).toISOString(),
+      payload.durationDays,
+    );
+    await pool.query(
+      `INSERT INTO igseek_user_subscriptions (
+        user_id, plan, status, started_at, expires_at, txn_id, duration_days, proof, updated_at
+      ) VALUES ($1, 'pro', 'active', $2, $3, $4, $5, $6, NOW())
+      ON CONFLICT (user_id) DO UPDATE SET
+        plan = EXCLUDED.plan,
+        status = EXCLUDED.status,
+        started_at = EXCLUDED.started_at,
+        expires_at = EXCLUDED.expires_at,
+        txn_id = EXCLUDED.txn_id,
+        duration_days = EXCLUDED.duration_days,
+        proof = EXCLUDED.proof,
+        updated_at = NOW()`,
+      [
+        payload.uid,
+        new Date(payload.startedAt).toISOString(),
+        new Date(payload.expiresAt).toISOString(),
+        payload.txnId,
+        days,
+        proof,
+      ],
+    );
+  } catch (err) {
+    console.warn("[subscription-pg] Upsert error:", err);
+  }
+}
+
+async function pgClaimAndActivateKey(params: {
+  uid: string;
+  keyHash: string;
+  redeemedAtIso: string;
+  durationDays: number;
+  now: number;
+  fallbackProofPayload?: SignedProofPayload | null;
+}): Promise<{
+  recovered: boolean;
+  startedAtMs: number;
+  expiresAtMs: number;
+  durationDays: number;
+  txnId: string;
+  proof: string;
+} | null> {
+  if (!(await ensurePostgresSubTables())) return null;
+  const pool = getPostgresPool();
+  const client = await pool.connect();
+  const keyTag = `key_${params.keyHash.slice(0, 12)}`;
+  try {
+    await client.query("BEGIN");
+    const ins = await client.query(
+      `INSERT INTO igseek_redeemed_keys (key_hash, redeemed_by, redeemed_at, duration_days)
+       VALUES ($1, $2, $3, $4)
+       ON CONFLICT (key_hash) DO NOTHING
+       RETURNING key_hash`,
+      [params.keyHash, params.uid, params.redeemedAtIso, params.durationDays],
+    );
+
+    let recovered = false;
+    let recoveredStartedAtMs = params.now;
+    let effectiveDays = params.durationDays;
+
+    if (ins.rowCount === 0) {
+      const existingKeyRes = await client.query(
+        `SELECT redeemed_by, redeemed_at, duration_days
+         FROM igseek_redeemed_keys
+         WHERE key_hash = $1
+         LIMIT 1`,
+        [params.keyHash],
+      );
+      const existingKey = existingKeyRes.rows[0];
+      if (!existingKey || existingKey.redeemed_by !== params.uid) {
+        await client.query("ROLLBACK");
+        if (existingKey?.redeemed_by) {
+          markRedeemedLocally(
+            params.keyHash,
+            String(existingKey.redeemed_by),
+            existingKey.redeemed_at ? new Date(existingKey.redeemed_at).toISOString() : params.redeemedAtIso,
+            Number(existingKey.duration_days || params.durationDays),
+          );
+        }
+        throw new LicenseKeyError("Этот ключ уже был использован другим аккаунтом.", 409);
+      }
+      effectiveDays = Number(existingKey.duration_days || params.durationDays);
+      const origMs = existingKey.redeemed_at ? new Date(existingKey.redeemed_at).getTime() : params.now;
+      const validOrigMs = Number.isFinite(origMs) && origMs > 0 ? origMs : params.now;
+      if (validOrigMs + effectiveDays * DAY_MS <= params.now) {
+        await client.query("ROLLBACK");
+        throw new LicenseKeyError(`Срок действия этого ключа (${effectiveDays} дней) уже истёк.`, 409);
+      }
+      recovered = true;
+      recoveredStartedAtMs = validOrigMs;
+    }
+
+    const subRes = await client.query(
+      `SELECT started_at, expires_at, txn_id, duration_days, proof
+       FROM igseek_user_subscriptions
+       WHERE user_id = $1
+       FOR UPDATE`,
+      [params.uid],
+    );
+    const currentSub = subRes.rows[0];
+    const currentStartedMs = currentSub?.started_at ? new Date(currentSub.started_at).getTime() : 0;
+    const currentExpiresMs = currentSub?.expires_at ? new Date(currentSub.expires_at).getTime() : 0;
+    const fallbackExp = params.fallbackProofPayload?.expiresAt || 0;
+    const activeExp = Math.max(
+      Number.isFinite(currentExpiresMs) ? currentExpiresMs : 0,
+      fallbackExp,
+    );
+    const activeStart =
+      currentExpiresMs >= fallbackExp && Number.isFinite(currentStartedMs) && currentStartedMs > 0
+        ? currentStartedMs
+        : params.fallbackProofPayload?.startedAt || params.now;
+
+    let startedAtMs: number;
+    let expiresAtMs: number;
+    if (recovered) {
+      if (currentExpiresMs > params.now && currentSub?.txn_id === keyTag) {
+        startedAtMs = Number.isFinite(currentStartedMs) && currentStartedMs > 0 ? currentStartedMs : recoveredStartedAtMs;
+        expiresAtMs = currentExpiresMs;
+      } else {
+        startedAtMs = recoveredStartedAtMs;
+        expiresAtMs = recoveredStartedAtMs + effectiveDays * DAY_MS;
+      }
+    } else {
+      const baseStart = activeExp > params.now ? activeExp : params.now;
+      startedAtMs = activeExp > params.now ? activeStart : params.now;
+      expiresAtMs = baseStart + effectiveDays * DAY_MS;
+    }
+
+    const payload: SignedProofPayload = {
+      uid: params.uid,
+      plan: "pro",
+      txnId: keyTag,
+      startedAt: startedAtMs,
+      expiresAt: expiresAtMs,
+      durationDays: effectiveDays,
+    };
+    const proof = signSubscriptionProof(payload);
+
+    await client.query(
+      `INSERT INTO igseek_user_subscriptions (
+        user_id, plan, status, started_at, expires_at, txn_id, duration_days, proof, updated_at
+      ) VALUES ($1, 'pro', 'active', $2, $3, $4, $5, $6, NOW())
+      ON CONFLICT (user_id) DO UPDATE SET
+        plan = EXCLUDED.plan,
+        status = EXCLUDED.status,
+        started_at = EXCLUDED.started_at,
+        expires_at = EXCLUDED.expires_at,
+        txn_id = EXCLUDED.txn_id,
+        duration_days = EXCLUDED.duration_days,
+        proof = EXCLUDED.proof,
+        updated_at = NOW()`,
+      [
+        params.uid,
+        new Date(startedAtMs).toISOString(),
+        new Date(expiresAtMs).toISOString(),
+        keyTag,
+        effectiveDays,
+        proof,
+      ],
+    );
+
+    await client.query("COMMIT");
+    return {
+      recovered,
+      startedAtMs,
+      expiresAtMs,
+      durationDays: effectiveDays,
+      txnId: keyTag,
+      proof,
+    };
+  } catch (err) {
+    try {
+      await client.query("ROLLBACK");
+    } catch {
+      // ignore rollback errors
+    }
+    if (err instanceof LicenseKeyError) throw err;
+    console.warn("[subscription-pg] Claim error, falling back to Firestore:", err);
+    return null;
+  } finally {
+    client.release();
+  }
+}
+
 function buildSubscriptionState(params: {
   isPro: boolean;
   startedAt: string | null;
   expiresAt: string | null;
   lastKeyId: string | null;
+  durationDays?: number | null;
   wasExpired?: boolean;
   proof?: string;
 }): SubscriptionState {
@@ -485,7 +838,7 @@ function buildSubscriptionState(params: {
   const expMs = params.expiresAt ? Date.parse(params.expiresAt) : 0;
   const daysLeft =
     params.isPro && expMs > now
-      ? Math.max(1, Math.ceil((expMs - now) / (24 * 60 * 60 * 1000)))
+      ? Math.max(1, Math.ceil((expMs - now) / DAY_MS))
       : 0;
   const status: SubscriptionState["status"] = params.isPro
     ? "active"
@@ -500,7 +853,7 @@ function buildSubscriptionState(params: {
     expiresAt: params.expiresAt,
     daysLeft,
     lastKeyId: params.lastKeyId,
-    durationDays: PRO_DURATION_DAYS,
+    durationDays: resolveDurationDays(params.startedAt, params.expiresAt, params.durationDays),
     ...(params.proof ? { proof: params.proof } : {}),
   };
 }
@@ -511,8 +864,7 @@ export function invalidateUserTierCache(uid: string): void {
 
 /**
  * Authoritatively checks whether an authenticated user currently has an active Pro subscription.
- * Requires a valid server-signed HMAC proof tied to `authed.id` AND an unexpired `expiresAt`.
- * Survives transient Firestore 429/5xx errors using TIER_CACHE and verified `X-IGseek-Sub-Proof`.
+ * Fast-paths verified HMAC `X-IGseek-Sub-Proof` and Postgres without burning Firestore quota on every chat turn.
  */
 export async function resolveEffectiveUserTier(
   authed: AuthedUser | null,
@@ -526,14 +878,56 @@ export async function resolveEffectiveUserTier(
     return { tier: "free", isPro: false, expiresAt: null };
   }
 
-  const cached = TIER_CACHE.get(authed.id);
   const now = Date.now();
+  const cached = TIER_CACHE.get(authed.id);
   if (cached && now - cached.checkedAt < TIER_CACHE_TTL_MS) {
     const active = cached.isPro && cached.expiresAtMs > now;
     return {
       tier: active ? "pro" : "free",
       isPro: active,
       expiresAt: active ? new Date(cached.expiresAtMs).toISOString() : null,
+    };
+  }
+
+  // Zero-Firestore fast path: cryptographically signed proof already sent by Web/Android
+  const verifiedHeader = verifySubscriptionProof(fallbackProofHeader, authed.id);
+  if (verifiedHeader && verifiedHeader.expiresAt > now) {
+    const freshProof = signSubscriptionProof(verifiedHeader);
+    TIER_CACHE.set(authed.id, {
+      isPro: true,
+      expiresAtMs: verifiedHeader.expiresAt,
+      startedAtMs: verifiedHeader.startedAt,
+      durationDays: verifiedHeader.durationDays,
+      txnId: verifiedHeader.txnId,
+      proof: freshProof,
+      checkedAt: now,
+    });
+    maybeBackgroundHealProfile(authed, verifiedHeader, freshProof);
+    return {
+      tier: "pro",
+      isPro: true,
+      expiresAt: new Date(verifiedHeader.expiresAt).toISOString(),
+    };
+  }
+
+  // Durable PostgreSQL check (immune to Firestore 429)
+  const pgSub = await pgGetUserSubscription(authed.id);
+  if (pgSub && pgSub.expiresAt > now) {
+    const freshProof = signSubscriptionProof(pgSub);
+    TIER_CACHE.set(authed.id, {
+      isPro: true,
+      expiresAtMs: pgSub.expiresAt,
+      startedAtMs: pgSub.startedAt,
+      durationDays: pgSub.durationDays,
+      txnId: pgSub.txnId,
+      proof: freshProof,
+      checkedAt: now,
+    });
+    maybeBackgroundHealProfile(authed, pgSub, freshProof);
+    return {
+      tier: "pro",
+      isPro: true,
+      expiresAt: new Date(pgSub.expiresAt).toISOString(),
     };
   }
 
@@ -547,20 +941,12 @@ export async function resolveEffectiveUserTier(
         expiresAt: new Date(cached.expiresAtMs).toISOString(),
       };
     }
-    const verifiedHeader = verifySubscriptionProof(fallbackProofHeader, authed.id);
-    if (verifiedHeader && verifiedHeader.expiresAt > now) {
-      TIER_CACHE.set(authed.id, {
-        isPro: true,
-        expiresAtMs: verifiedHeader.expiresAt,
-        startedAtMs: verifiedHeader.startedAt,
-        txnId: verifiedHeader.txnId,
-        proof: fallbackProofHeader || undefined,
-        checkedAt: now,
-      });
+    const localSub = findActiveLocalSubscriptionForUser(authed.id, now);
+    if (localSub) {
       return {
         tier: "pro",
         isPro: true,
-        expiresAt: new Date(verifiedHeader.expiresAt).toISOString(),
+        expiresAt: new Date(localSub.expiresAt).toISOString(),
       };
     }
     return { tier: "free", isPro: false, expiresAt: null };
@@ -569,33 +955,22 @@ export async function resolveEffectiveUserTier(
   const profile = profileRes.status === "ok" ? profileRes.fields : null;
   const profileProofToken = profile?.subscription_proof || profile?.subscriptionProof || null;
   const verifiedProfile = verifySubscriptionProof(profileProofToken, authed.id);
-  const verifiedHeader = verifySubscriptionProof(fallbackProofHeader, authed.id);
   const bestVerified =
     verifiedProfile && verifiedProfile.expiresAt > now
       ? verifiedProfile
-      : verifiedHeader && verifiedHeader.expiresAt > now
-        ? verifiedHeader
-        : verifiedProfile || verifiedHeader;
+      : verifiedProfile || verifiedHeader;
 
   if (bestVerified && bestVerified.expiresAt > now) {
     const freshProof = signSubscriptionProof(bestVerified);
-    // Self-heal profile in Firestore if profile doc was wiped/missing or proof was upgraded
+    void pgUpsertUserSubscription(bestVerified, freshProof);
     if (!verifiedProfile || profile?.plan !== "pro") {
-      void patchUserProfileFields(authed, {
-        plan: "pro",
-        subscription_status: "active",
-        subscription_started_at: new Date(bestVerified.startedAt).toISOString(),
-        subscription_expires_at: new Date(bestVerified.expiresAt).toISOString(),
-        subscription_txn_id: bestVerified.txnId,
-        subscription_pending_txn_id: null,
-        subscription_proof: freshProof,
-        updated_at: new Date().toISOString(),
-      });
+      maybeBackgroundHealProfile(authed, bestVerified, freshProof);
     }
     TIER_CACHE.set(authed.id, {
       isPro: true,
       expiresAtMs: bestVerified.expiresAt,
       startedAtMs: bestVerified.startedAt,
+      durationDays: bestVerified.durationDays,
       txnId: bestVerified.txnId,
       proof: freshProof,
       checkedAt: now,
@@ -607,7 +982,6 @@ export async function resolveEffectiveUserTier(
     };
   }
 
-  // Only downgrade Firestore plan when proof is genuinely expired (never wipe on transient unknown state)
   if (profile?.plan === "pro" && bestVerified && bestVerified.expiresAt <= now) {
     void patchUserProfileFields(authed, {
       plan: "free",
@@ -621,10 +995,8 @@ export async function resolveEffectiveUserTier(
 }
 
 /**
- * Redeems a single-use IGseek Pro license key for 30 days (or extends an active Pro
- * subscription by +30 days) and permanently burns the key so it can never be reused.
- * Automatically repairs/restores Pro if this same account previously claimed the key
- * while profile sync failed due to transient 429/503.
+ * Redeems a single-use IGseek Pro license key for 30 or 45 days (or extends active Pro)
+ * and permanently burns the key so it can never be reused.
  */
 export async function redeemLicenseKey(
   authed: AuthedUser,
@@ -638,6 +1010,7 @@ export async function redeemLicenseKey(
 ): Promise<{
   redeemed: true;
   recovered?: boolean;
+  profileSynced: boolean;
   subscription: SubscriptionState;
 }> {
   const actorKey = `${authed.id}:${options?.clientIp || "direct"}`;
@@ -657,6 +1030,9 @@ export async function redeemLicenseKey(
     recordFailedAttempt(actorKey);
     throw new LicenseKeyError("Неверный ключ активации. Проверьте правильность ввода.", 400);
   }
+
+  const defaultDurationDays = getLicenseKeyDurationDays(keyHash);
+  const defaultDurationMs = defaultDurationDays * DAY_MS;
 
   if (IN_FLIGHT_KEYS.has(keyHash)) {
     throw new LicenseKeyError("Этот ключ сейчас активируется. Подождите пару секунд.", 409);
@@ -680,16 +1056,97 @@ export async function redeemLicenseKey(
   const redeemedAtIso = new Date(now).toISOString();
 
   try {
+    const verifiedFallbackProof = verifySubscriptionProof(options?.fallbackProof, authed.id);
+
+    // Path 1: Postgres is configured (reliable atomic lock & cross-device sync immune to Firestore 429)
+    if (!options?.skipFirestore && isPostgresConfigured()) {
+      const existingFs = await fetchRedeemedKeyRecord(authed, keyHash);
+      if (existingFs && existingFs.redeemedBy !== authed.id) {
+        markRedeemedLocally(
+          keyHash,
+          existingFs.redeemedBy,
+          existingFs.redeemedAt || redeemedAtIso,
+          existingFs.durationDays || defaultDurationDays,
+        );
+        throw new LicenseKeyError("Этот ключ уже был использован другим аккаунтом.", 409);
+      }
+
+      const pgRes = await pgClaimAndActivateKey({
+        uid: authed.id,
+        keyHash,
+        redeemedAtIso,
+        durationDays: defaultDurationDays,
+        now,
+        fallbackProofPayload: verifiedFallbackProof,
+      });
+
+      if (pgRes) {
+        markRedeemedLocally(keyHash, authed.id, redeemedAtIso, pgRes.durationDays);
+        const startedIso = new Date(pgRes.startedAtMs).toISOString();
+        const expiresIso = new Date(pgRes.expiresAtMs).toISOString();
+
+        // Best-effort Firestore mirror so mobile & Firebase console stay updated when quota allows
+        await Promise.allSettled([
+          claimKeyAtomicallyInFirestore(authed, keyHash, redeemedAtIso, pgRes.durationDays).catch(() => null),
+        ]);
+        const profileSynced = await patchUserProfileFields(authed, {
+          plan: "pro",
+          subscription_status: "active",
+          subscription_started_at: startedIso,
+          subscription_expires_at: expiresIso,
+          subscription_txn_id: pgRes.txnId,
+          subscription_pending_txn_id: null,
+          subscription_proof: pgRes.proof,
+          updated_at: new Date().toISOString(),
+        });
+
+        TIER_CACHE.set(authed.id, {
+          isPro: true,
+          expiresAtMs: pgRes.expiresAtMs,
+          startedAtMs: pgRes.startedAtMs,
+          durationDays: pgRes.durationDays,
+          txnId: pgRes.txnId,
+          proof: pgRes.proof,
+          checkedAt: Date.now(),
+        });
+
+        return {
+          redeemed: true,
+          ...(pgRes.recovered ? { recovered: true } : {}),
+          profileSynced,
+          subscription: buildSubscriptionState({
+            isPro: true,
+            startedAt: startedIso,
+            expiresAt: expiresIso,
+            lastKeyId: pgRes.txnId,
+            durationDays: pgRes.durationDays,
+            proof: pgRes.proof,
+          }),
+        };
+      }
+    }
+
+    // Path 2: Firestore / Local store
     let recovered = false;
     let recoveredStartedAtMs = now;
+    let effectiveDurationDays = defaultDurationDays;
 
     if (!options?.skipFirestore) {
-      const claim = await claimKeyAtomicallyInFirestore(authed, keyHash, redeemedAtIso);
+      const claim = await claimKeyAtomicallyInFirestore(
+        authed,
+        keyHash,
+        redeemedAtIso,
+        defaultDurationDays,
+      );
+      effectiveDurationDays = claim.durationDays || defaultDurationDays;
       if (claim.alreadyOwnedBySelf) {
         const origMs = claim.originalRedeemedAt ? Date.parse(claim.originalRedeemedAt) : now;
         const validOrigMs = Number.isFinite(origMs) && origMs > 0 ? origMs : now;
-        if (validOrigMs + PRO_DURATION_MS <= now) {
-          throw new LicenseKeyError("Срок действия этого ключа (30 дней) уже истёк.", 409);
+        if (validOrigMs + effectiveDurationDays * DAY_MS <= now) {
+          throw new LicenseKeyError(
+            `Срок действия этого ключа (${effectiveDurationDays} дней) уже истёк.`,
+            409,
+          );
         }
         recovered = true;
         recoveredStartedAtMs = validOrigMs;
@@ -705,7 +1162,7 @@ export async function redeemLicenseKey(
     const profile = profileRes.status === "ok" ? profileRes.fields : null;
     const existingProof =
       verifySubscriptionProof(profile?.subscription_proof || profile?.subscriptionProof, authed.id) ||
-      verifySubscriptionProof(options?.fallbackProof, authed.id);
+      verifiedFallbackProof;
 
     let startedAtMs: number;
     let expiresAtMs: number;
@@ -716,31 +1173,39 @@ export async function redeemLicenseKey(
         expiresAtMs = existingProof.expiresAt;
       } else {
         startedAtMs = recoveredStartedAtMs;
-        expiresAtMs = recoveredStartedAtMs + PRO_DURATION_MS;
+        expiresAtMs = recoveredStartedAtMs + effectiveDurationDays * DAY_MS;
       }
-      markRedeemedLocally(keyHash, authed.id, new Date(recoveredStartedAtMs).toISOString());
+      markRedeemedLocally(
+        keyHash,
+        authed.id,
+        new Date(recoveredStartedAtMs).toISOString(),
+        effectiveDurationDays,
+      );
     } else {
-      markRedeemedLocally(keyHash, authed.id, redeemedAtIso);
+      markRedeemedLocally(keyHash, authed.id, redeemedAtIso, effectiveDurationDays);
       const baseStart =
         existingProof && existingProof.expiresAt > now ? existingProof.expiresAt : now;
       startedAtMs =
         existingProof && existingProof.expiresAt > now ? existingProof.startedAt : now;
-      expiresAtMs = baseStart + PRO_DURATION_MS;
+      expiresAtMs = baseStart + effectiveDurationDays * DAY_MS;
     }
 
-    const proof = signSubscriptionProof({
+    const proofPayload: SignedProofPayload = {
       uid: authed.id,
       plan: "pro",
       txnId: keyTag,
       startedAt: startedAtMs,
       expiresAt: expiresAtMs,
-    });
+      durationDays: effectiveDurationDays,
+    };
+    const proof = signSubscriptionProof(proofPayload);
 
     const startedIso = new Date(startedAtMs).toISOString();
     const expiresIso = new Date(expiresAtMs).toISOString();
 
+    let profileSynced = true;
     if (!options?.skipFirestore) {
-      await patchUserProfileFields(authed, {
+      profileSynced = await patchUserProfileFields(authed, {
         plan: "pro",
         subscription_status: "active",
         subscription_started_at: startedIso,
@@ -756,6 +1221,7 @@ export async function redeemLicenseKey(
       isPro: true,
       expiresAtMs,
       startedAtMs,
+      durationDays: effectiveDurationDays,
       txnId: keyTag,
       proof,
       checkedAt: Date.now(),
@@ -764,11 +1230,13 @@ export async function redeemLicenseKey(
     return {
       redeemed: true,
       ...(recovered ? { recovered: true } : {}),
+      profileSynced,
       subscription: buildSubscriptionState({
         isPro: true,
         startedAt: startedIso,
         expiresAt: expiresIso,
         lastKeyId: keyTag,
+        durationDays: effectiveDurationDays,
         proof,
       }),
     };
@@ -778,14 +1246,41 @@ export async function redeemLicenseKey(
 }
 
 /**
- * Fetches current subscription status for the authenticated user and automatically
- * expires lapsed subscriptions. Preserves active Pro via cache/signed proof during Firestore 429s.
+ * Fetches current subscription status for the authenticated user, self-heals
+ * cross-device Firestore profile state, and survives Firestore 429 outages.
  */
 export async function getUserSubscriptionStatus(
   authed: AuthedUser,
   fallbackProofHeader?: string | null,
 ): Promise<SubscriptionState> {
   const now = Date.now();
+  const verifiedHeader = verifySubscriptionProof(fallbackProofHeader, authed.id);
+
+  // 1. Check durable PostgreSQL subscription record first if configured
+  const pgSub = await pgGetUserSubscription(authed.id);
+  if (pgSub && pgSub.expiresAt > now) {
+    const freshProof = signSubscriptionProof(pgSub);
+    TIER_CACHE.set(authed.id, {
+      isPro: true,
+      expiresAtMs: pgSub.expiresAt,
+      startedAtMs: pgSub.startedAt,
+      durationDays: pgSub.durationDays,
+      txnId: pgSub.txnId,
+      proof: freshProof,
+      checkedAt: now,
+    });
+    maybeBackgroundHealProfile(authed, pgSub, freshProof);
+    return buildSubscriptionState({
+      isPro: true,
+      startedAt: new Date(pgSub.startedAt).toISOString(),
+      expiresAt: new Date(pgSub.expiresAt).toISOString(),
+      lastKeyId: pgSub.txnId,
+      durationDays: pgSub.durationDays,
+      proof: freshProof,
+    });
+  }
+
+  // 2. Check Firestore profile
   const profileRes = await fetchUserProfileDocWithStatus(authed);
 
   if (profileRes.status === "transient_error") {
@@ -801,22 +1296,24 @@ export async function getUserSubscriptionStatus(
           txnId,
           startedAt: startedMs,
           expiresAt: cached.expiresAtMs,
+          durationDays: cached.durationDays,
         });
       return buildSubscriptionState({
         isPro: true,
         startedAt: new Date(startedMs).toISOString(),
         expiresAt: new Date(cached.expiresAtMs).toISOString(),
         lastKeyId: txnId,
+        durationDays: cached.durationDays,
         proof,
       });
     }
-    const verifiedHeader = verifySubscriptionProof(fallbackProofHeader, authed.id);
     if (verifiedHeader && verifiedHeader.expiresAt > now) {
       const proof = signSubscriptionProof(verifiedHeader);
       TIER_CACHE.set(authed.id, {
         isPro: true,
         expiresAtMs: verifiedHeader.expiresAt,
         startedAtMs: verifiedHeader.startedAt,
+        durationDays: verifiedHeader.durationDays,
         txnId: verifiedHeader.txnId,
         proof,
         checkedAt: now,
@@ -826,6 +1323,28 @@ export async function getUserSubscriptionStatus(
         startedAt: new Date(verifiedHeader.startedAt).toISOString(),
         expiresAt: new Date(verifiedHeader.expiresAt).toISOString(),
         lastKeyId: verifiedHeader.txnId,
+        durationDays: verifiedHeader.durationDays,
+        proof,
+      });
+    }
+    const localSub = findActiveLocalSubscriptionForUser(authed.id, now);
+    if (localSub) {
+      const proof = signSubscriptionProof(localSub);
+      TIER_CACHE.set(authed.id, {
+        isPro: true,
+        expiresAtMs: localSub.expiresAt,
+        startedAtMs: localSub.startedAt,
+        durationDays: localSub.durationDays,
+        txnId: localSub.txnId,
+        proof,
+        checkedAt: now,
+      });
+      return buildSubscriptionState({
+        isPro: true,
+        startedAt: new Date(localSub.startedAt).toISOString(),
+        expiresAt: new Date(localSub.expiresAt).toISOString(),
+        lastKeyId: localSub.txnId,
+        durationDays: localSub.durationDays,
         proof,
       });
     }
@@ -838,18 +1357,22 @@ export async function getUserSubscriptionStatus(
   const profile = profileRes.status === "ok" ? profileRes.fields : null;
   const profileProofToken = profile?.subscription_proof || profile?.subscriptionProof || null;
   const verifiedProfile = verifySubscriptionProof(profileProofToken, authed.id);
-  const verifiedHeader = verifySubscriptionProof(fallbackProofHeader, authed.id);
+  const localActive = findActiveLocalSubscriptionForUser(authed.id, now);
   const verified =
     verifiedProfile && verifiedProfile.expiresAt > now
       ? verifiedProfile
       : verifiedHeader && verifiedHeader.expiresAt > now
         ? verifiedHeader
-        : verifiedProfile || verifiedHeader;
+        : localActive && localActive.expiresAt > now
+          ? localActive
+          : verifiedProfile || verifiedHeader;
 
   if (verified && verified.expiresAt > now) {
     const freshProof = signSubscriptionProof(verified);
+    void pgUpsertUserSubscription(verified, freshProof);
+    // Synchronously heal Firestore profile before returning so Android/Web other devices sync cleanly
     if (!verifiedProfile || profile?.plan !== "pro") {
-      void patchUserProfileFields(authed, {
+      await patchUserProfileFields(authed, {
         plan: "pro",
         subscription_status: "active",
         subscription_started_at: new Date(verified.startedAt).toISOString(),
@@ -864,6 +1387,7 @@ export async function getUserSubscriptionStatus(
       isPro: true,
       expiresAtMs: verified.expiresAt,
       startedAtMs: verified.startedAt,
+      durationDays: verified.durationDays,
       txnId: verified.txnId,
       proof: freshProof,
       checkedAt: now,
@@ -873,6 +1397,7 @@ export async function getUserSubscriptionStatus(
       startedAt: new Date(verified.startedAt).toISOString(),
       expiresAt: new Date(verified.expiresAt).toISOString(),
       lastKeyId: verified.txnId,
+      durationDays: verified.durationDays,
       proof: freshProof,
     });
   }
@@ -892,6 +1417,7 @@ export async function getUserSubscriptionStatus(
     startedAt: verified ? new Date(verified.startedAt).toISOString() : null,
     expiresAt: verified ? new Date(verified.expiresAt).toISOString() : null,
     lastKeyId: verified?.txnId ?? null,
+    durationDays: verified?.durationDays,
     wasExpired,
   });
 }

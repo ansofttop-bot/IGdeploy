@@ -72,6 +72,19 @@ export const PRO_LICENSE_KEY_HASHES: ReadonlySet<string> = new Set([
   "537f2f1dbf58831cad4541ec41a0328128adab0e447b1d90252ba4895cfc6d0d",
   "9b498c3a7d2d85431279748cf5ba44eed1f1c972acfc3e2f89368c67065742e1",
   "f1a9da37175d727183a6119765b8c00c2841802877731510bfac3ef9105f6e43",
+  // Batch 3 — 45-day compensation keys (3 keys)
+  "ad75e42e4e39a7235b591785fe7a49a60deea832f9f5bc56b1b04e3f5c4eae8e",
+  "8b786e3b921ba0f7306d9156ce69d2478cf9d494c9f3e473659bac7defd0bbb6",
+  "d4f3212ee2393e04925f4559f0f9509f3faf3062501b76784f784f1a5a8a6c16",
+]);
+
+/**
+ * SHA-256 hashes of 45-day IGseek Pro compensation license keys.
+ */
+export const COMPENSATION_45D_KEY_HASHES: ReadonlySet<string> = new Set([
+  "ad75e42e4e39a7235b591785fe7a49a60deea832f9f5bc56b1b04e3f5c4eae8e",
+  "8b786e3b921ba0f7306d9156ce69d2478cf9d494c9f3e473659bac7defd0bbb6",
+  "d4f3212ee2393e04925f4559f0f9509f3faf3062501b76784f784f1a5a8a6c16",
 ]);
 
 const LICENSE_KEY_REGEX = /^IGSK-[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}$/;
@@ -103,8 +116,8 @@ export function hashLicenseKey(normalized: string): string {
   return crypto.createHash("sha256").update(normalized, "utf8").digest("hex");
 }
 
-function getExtraEnvHashes(): Set<string> {
-  const raw = (process.env.EXTRA_PRO_KEY_HASHES || "").trim();
+function parseEnvHashSet(rawValue: string | undefined): Set<string> {
+  const raw = (rawValue || "").trim();
   if (!raw) return new Set();
   const out = new Set<string>();
   for (const entry of raw.split(/[\s,;]+/)) {
@@ -124,5 +137,17 @@ export function isKnownLicenseKeyHash(
   if (!/^[a-f0-9]{64}$/.test(clean)) return false;
   if (PRO_LICENSE_KEY_HASHES.has(clean)) return true;
   if (extraAllowedHashes?.has(clean)) return true;
-  return getExtraEnvHashes().has(clean);
+  if (parseEnvHashSet(process.env.EXTRA_PRO_KEY_HASHES).has(clean)) return true;
+  return parseEnvHashSet(process.env.EXTRA_PRO_45D_KEY_HASHES).has(clean);
+}
+
+export function getLicenseKeyDurationDays(keyHash: string): number {
+  const clean = String(keyHash || "").trim().toLowerCase();
+  if (
+    COMPENSATION_45D_KEY_HASHES.has(clean) ||
+    parseEnvHashSet(process.env.EXTRA_PRO_45D_KEY_HASHES).has(clean)
+  ) {
+    return 45;
+  }
+  return 30;
 }

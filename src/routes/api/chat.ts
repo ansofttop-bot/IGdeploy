@@ -1201,7 +1201,7 @@ export async function handleChatPost(request: Request): Promise<Response> {
               ServerLibraryItem[],
               { tier: "pro" | "free"; isPro: boolean; expiresAt: string | null },
             ] = await Promise.all([
-              authed
+              authed && !(Array.isArray(parsed.clientMemories) && parsed.clientMemories.length > 0)
                 ? Promise.race([
                     loadRelevantMemories(authed.client, authed.id, lastUserMessage || "", 30, authed.token).catch(() => []),
                     new Promise<MemoryRow[]>((resolve) => setTimeout(() => resolve([]), 1500)),
@@ -1312,7 +1312,9 @@ export async function handleChatPost(request: Request): Promise<Response> {
               fullLibraryLoaded = true;
               try {
                 const full = await Promise.race([
-                  listAllLibraryFilesServer(authed, parsed.libraryFiles || [], { includeChatMediaScan: Boolean(authed?.isJwt) }).catch(() => libraryItems),
+                  listAllLibraryFilesServer(authed, parsed.libraryFiles || [], {
+                    includeChatMediaScan: Boolean(authed?.isJwt && libraryItems.length === 0 && wantsLibrary),
+                  }).catch(() => libraryItems),
                   new Promise<ServerLibraryItem[]>((resolve) => setTimeout(() => resolve(libraryItems), 3500)),
                 ]);
                 if (full.length >= libraryItems.length) {

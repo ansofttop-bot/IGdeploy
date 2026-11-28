@@ -308,7 +308,7 @@ export function libraryItemToBase64DataUrl(item: ServerLibraryItem): string | un
 }
 
 const cloudLibraryCache = new Map<string, { items: ServerLibraryItem[]; expiresAt: number }>();
-const CLOUD_LIBRARY_CACHE_TTL_MS = 12_000;
+const CLOUD_LIBRARY_CACHE_TTL_MS = 120_000;
 
 export function invalidateServerLibraryCache(userId?: string): void {
   if (!userId) {

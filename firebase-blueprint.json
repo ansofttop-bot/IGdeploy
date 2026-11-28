@@ -202,6 +202,17 @@
         "updatedAt": { "type": "string", "maxLength": 64, "description": "ISO timestamp of last update." }
       },
       "required": ["engine", "chat", "flow", "updatedAt"]
+    },
+    "RedeemedKey": {
+      "title": "RedeemedKey",
+      "description": "Single-use IGseek Pro license key claim record keyed by SHA-256 hash.",
+      "type": "object",
+      "properties": {
+        "redeemedBy": { "type": "string", "description": "UID of the user who claimed the key." },
+        "redeemedAt": { "type": "string", "maxLength": 64, "description": "ISO timestamp when the key was redeemed." },
+        "durationDays": { "type": "number", "description": "Granted Pro subscription duration in days (30 or 45)." }
+      },
+      "required": ["redeemedBy", "redeemedAt", "durationDays"]
     }
   },
   "firestore": {
@@ -240,6 +251,10 @@
     "/memories/{memoryId}": {
       "schema": "Memory",
       "description": "User long-term memory facts."
+    },
+    "/redeemed_keys/{keyHash}": {
+      "schema": "RedeemedKey",
+      "description": "Immutable single-use license key redemption claims."
     },
     "/flow_tasks/{taskId}": {
       "schema": "FlowTask",

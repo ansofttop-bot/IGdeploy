@@ -211,15 +211,21 @@ class FirestoreSyncClient(private val client: OkHttpClient) {
         val status = optStr(fields, "subscription_status")
             ?: optStr(fields, "subscriptionStatus")
             ?: plan
+        val startedAt = optStr(fields, "subscription_started_at")
+            ?: optStr(fields, "subscriptionStartedAt")
         val expiresAt = optStr(fields, "subscription_expires_at")
             ?: optStr(fields, "subscriptionExpiresAt")
         val proof = optStr(fields, "subscription_proof")
             ?: optStr(fields, "subscriptionProof")
         val lifetime = optBool(fields, "pro_lifetime") || optBool(fields, "proLifetime")
+        val startedMs = startedAt?.let { parseIsoToMs(it, 0L) } ?: 0L
         val expiresMs = expiresAt?.let { parseIsoToMs(it, 0L) } ?: 0L
         val daysLeft = if (expiresMs > System.currentTimeMillis()) {
             ((expiresMs - System.currentTimeMillis()) / 86_400_000L).toInt().coerceAtLeast(1)
         } else 0
+        val derivedDurationDays = if (startedMs > 0L && expiresMs > startedMs && (expiresMs - startedMs) >= 40L * 86_400_000L) {
+            45
+        } else 30
         val hasValidProof = !proof.isNullOrBlank() && proof.contains('.')
         val isPro = lifetime ||
             (plan.equals("pro", ignoreCase = true) && hasValidProof && (expiresMs == 0L || expiresMs > System.currentTimeMillis())) ||
@@ -237,7 +243,7 @@ class FirestoreSyncClient(private val client: OkHttpClient) {
                 daysLeft = if (lifetime) 9999 else daysLeft,
                 expiresAt = expiresAt,
                 lastKeyId = optStr(fields, "subscription_txn_id") ?: optStr(fields, "subscriptionTxnId"),
-                durationDays = 30,
+                durationDays = derivedDurationDays,
                 proof = if (isPro) proof else null
             )
         )
@@ -374,6 +380,38 @@ class FirestoreSyncClient(private val client: OkHttpClient) {
             .patch(JSONObject().put("fields", fields).toString().toRequestBody(jsonMedia))
             .build()
         runCatching { client.newCall(req).execute().close() }
+    }
+
+    suspend fun patchProfileSubscription(
+        session: AuthSession,
+        sub: SubscriptionInfo
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (!canSync(session) || !sub.isPro || sub.proof.isNullOrBlank()) return@withContext false
+        val safeUid = sanitizeDocId(session.uid)
+        val now = nowIso()
+        val fields = JSONObject().apply {
+            put("plan", strVal("pro"))
+            put("subscription_status", strVal("active"))
+            sub.expiresAt?.let { put("subscription_expires_at", strVal(it)) }
+            sub.lastKeyId?.let { put("subscription_txn_id", strVal(it)) }
+            put("subscription_pending_txn_id", nullVal())
+            put("subscription_proof", strVal(sub.proof))
+            put("updated_at", strVal(now))
+        }
+        val maskKeys = mutableListOf(
+            "plan", "subscription_status", "subscription_pending_txn_id", "subscription_proof", "updated_at"
+        )
+        if (sub.expiresAt != null) maskKeys.add("subscription_expires_at")
+        if (sub.lastKeyId != null) maskKeys.add("subscription_txn_id")
+        val maskParams = maskKeys.joinToString("&") { "updateMask.fieldPaths=$it" }
+        val req = Request.Builder()
+            .url("${docsBaseUrl()}/profiles/$safeUid?$maskParams")
+            .header("Authorization", "Bearer ${session.idToken}")
+            .patch(JSONObject().put("fields", fields).toString().toRequestBody(jsonMedia))
+            .build()
+        runCatching {
+            client.newCall(req).execute().use { it.isSuccessful }
+        }.getOrDefault(false)
     }
 
     // ==================== PROJECTS ====================

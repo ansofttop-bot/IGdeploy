@@ -738,7 +738,7 @@ private fun ProSubscriptionSheet(
                         "🔊 Voice Read-Aloud — listen to any IGseek answer aloud in RU/EN with 1 tap",
                         "📜 Reply Version History — long-press Retry after regeneration to switch back to any previous reply",
                         "Unlimited Photos, Flow, Engine & Cloud Memory (Free: 5 photos/24h, 4 Flow & 4 Engine/12h, 12 memories; Chat always unlimited)",
-                        "Deep Reasoning, Pro Agents (Code, Hacker, Creative), reference photo editing & 30 days per key"
+                        "Deep Reasoning, Pro Agents (Code, Hacker, Creative), reference photo editing & ${sub.durationDays} days per key"
                     )
                 } else {
                     listOf(
@@ -747,7 +747,7 @@ private fun ProSubscriptionSheet(
                         "🔊 Озвучка ответов ИИ — слушайте любой ответ IGseek вслух одним нажатием (RU/EN)",
                         "📜 История вариантов ответа — зажмите «Ещё раз» после регенерации, чтобы вернуться к прошлым ответам",
                         "Безлимит на Фото, Flow, Engine и Память (Free: 5 фото/24ч, 4 Flow и 4 Engine/12ч, 12 фактов памяти; Чат всегда безлимитный)",
-                        "Deep Reasoning, спецагенты (Code, Hacker, Creative), редактирование фото по референсу · 30 дней по ключу"
+                        "Deep Reasoning, спецагенты (Code, Hacker, Creative), редактирование фото по референсу · ${sub.durationDays} дней по ключу"
                     )
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

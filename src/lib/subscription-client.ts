@@ -1,3 +1,4 @@
+import { doc, db, setDoc } from "./firebase";
 import { setUserProStatus } from "./prompt-limits";
 
 export interface ClientSubscriptionState {
@@ -98,6 +99,31 @@ export function markRegistrationProOfferSeen(uid: string | null | undefined): vo
   }
 }
 
+async function syncSubscriptionProofToProfileFallback(
+  uid: string,
+  sub: ClientSubscriptionState,
+): Promise<void> {
+  if (!uid || uid.startsWith("local_") || !sub.isPro || !sub.proof) return;
+  try {
+    await setDoc(
+      doc(db, "profiles", uid),
+      {
+        plan: "pro",
+        subscription_status: "active",
+        ...(sub.startedAt ? { subscription_started_at: sub.startedAt } : {}),
+        ...(sub.expiresAt ? { subscription_expires_at: sub.expiresAt } : {}),
+        ...(sub.lastKeyId ? { subscription_txn_id: sub.lastKeyId } : {}),
+        subscription_pending_txn_id: null,
+        subscription_proof: sub.proof,
+        updated_at: new Date().toISOString(),
+      },
+      { merge: true },
+    );
+  } catch {
+    // Non-fatal; /api/subscription self-heals on next check with X-IGseek-Sub-Proof
+  }
+}
+
 export async function fetchSubscriptionStatus(
   token: string,
   uid?: string | null,
@@ -129,6 +155,7 @@ export async function redeemLicenseKey(
 ): Promise<{
   redeemed: boolean;
   recovered?: boolean;
+  profileSynced?: boolean;
   subscription: ClientSubscriptionState;
 }> {
   const cachedProof = getStoredSubscriptionProof(uid);
@@ -152,10 +179,19 @@ export async function redeemLicenseKey(
   if (uid) {
     setUserProStatus(uid, Boolean(sub.isPro));
     saveCachedSubscription(uid, sub);
+    if (data.profileSynced === false && sub.isPro) {
+      void syncSubscriptionProofToProfileFallback(uid, sub);
+    }
+  }
+  if (typeof window !== "undefined") {
+    try {
+      window.dispatchEvent(new CustomEvent("igseek:subscription-updated", { detail: sub }));
+    } catch {}
   }
   return {
     redeemed: Boolean(data.redeemed),
     recovered: Boolean(data.recovered),
+    profileSynced: data.profileSynced !== false,
     subscription: sub,
   };
 }

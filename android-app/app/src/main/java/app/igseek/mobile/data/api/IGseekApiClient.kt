@@ -56,6 +56,11 @@ data class FlowPlanResult(
     val steps: List<FlowStepItem>
 )
 
+data class RedeemLicenseResult(
+    val subscription: SubscriptionInfo,
+    val profileSynced: Boolean = true
+)
+
 class IGseekApiClient(
     private val client: OkHttpClient,
     private val baseUrlProvider: () -> String,
@@ -868,7 +873,7 @@ class IGseekApiClient(
         }.getOrNull()
     }
 
-    suspend fun redeemLicenseKey(session: AuthSession, rawKey: String): SubscriptionInfo = withContext(Dispatchers.IO) {
+    suspend fun redeemLicenseKey(session: AuthSession, rawKey: String): RedeemLicenseResult = withContext(Dispatchers.IO) {
         val gateway = resolveGatewayUrl()
         val payload = JSONObject().apply {
             put("action", "redeem")
@@ -890,7 +895,11 @@ class IGseekApiClient(
             }
             val subObj = obj?.optJSONObject("subscription")
                 ?: throw IllegalStateException("Сервер вернул некорректный ответ подписки")
-            parseSubscriptionJson(subObj)
+            val synced = obj.optBoolean("profileSynced", true)
+            RedeemLicenseResult(
+                subscription = parseSubscriptionJson(subObj),
+                profileSynced = synced
+            )
         }
     }
 

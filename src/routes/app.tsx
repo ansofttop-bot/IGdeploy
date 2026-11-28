@@ -710,9 +710,25 @@ function Index() {
     } catch {}
   }, [sidebarOpen]);
 
+  const isJwtFresh = (tok: string): boolean => {
+    try {
+      const parts = tok.split(".");
+      if (parts.length !== 3) return false;
+      const b64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+      const json = JSON.parse(atob(b64)) as { exp?: number };
+      if (typeof json.exp === "number") {
+        return json.exp * 1000 - Date.now() > 180_000;
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
   const getSubscriptionAuthToken = async (): Promise<string> => {
-    if (accessTokenRef.current.token && Date.now() - accessTokenRef.current.fetchedAt < 45 * 60 * 1000) {
-      return accessTokenRef.current.token;
+    const cached = accessTokenRef.current.token;
+    if (cached && isJwtFresh(cached) && Date.now() - accessTokenRef.current.fetchedAt < 30 * 60 * 1000) {
+      return cached;
     }
     try {
       const { data } = await supabase.auth.getSession();
@@ -722,7 +738,7 @@ function Index() {
       }
       return tok;
     } catch {
-      return accessTokenRef.current.token || "";
+      return cached || "";
     }
   };
 
@@ -772,6 +788,7 @@ function Index() {
     }
 
     let lastSubSyncAt = 0;
+    let retryTimer: number | null = null;
     const syncSubscription = async (force = false) => {
       const now = Date.now();
       if (!force && now - lastSubSyncAt < 2 * 60 * 1000) return;
@@ -783,7 +800,13 @@ function Index() {
         if (cancelled) return;
         applySubscriptionState(status, uid);
       } catch {
-        // Keep cached Pro state intact on transient 429/503/network errors
+        // Keep cached Pro state intact on transient 429/503/network errors and schedule 1 background retry
+        if (!cancelled && retryTimer === null) {
+          retryTimer = window.setTimeout(() => {
+            retryTimer = null;
+            if (!cancelled) void syncSubscription(true);
+          }, 20_000);
+        }
       }
     };
 
@@ -794,16 +817,33 @@ function Index() {
         void syncSubscription(false);
       }
     };
+    const onSubUpdated = (e: Event) => {
+      const detail = (e as CustomEvent<ClientSubscriptionState | undefined>).detail;
+      if (!cancelled && detail) {
+        applySubscriptionState(detail, uid);
+      }
+    };
+    const onStorage = (e: StorageEvent) => {
+      if (!cancelled && e.key === `igseek:sub_cache_v1:${uid}`) {
+        const updated = readCachedSubscription(uid);
+        if (updated?.isPro) applySubscriptionState(updated, uid);
+      }
+    };
     window.addEventListener("focus", onFocus);
     document.addEventListener("visibilitychange", onFocus);
+    window.addEventListener("igseek:subscription-updated", onSubUpdated);
+    window.addEventListener("storage", onStorage);
     const periodicTimer = window.setInterval(() => {
       void syncSubscription(true);
     }, 10 * 60 * 1000);
 
     return () => {
       cancelled = true;
+      if (retryTimer !== null) window.clearTimeout(retryTimer);
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onFocus);
+      window.removeEventListener("igseek:subscription-updated", onSubUpdated);
+      window.removeEventListener("storage", onStorage);
       window.clearInterval(periodicTimer);
     };
   }, [user?.id, isGuest]);
@@ -1014,7 +1054,7 @@ function Index() {
           if (cancelled) return;
 
           const profileSelect =
-            "display_name, plan, created_at, theme, lang, model, agent, ai_style, ai_creativity, ai_length, accent, needs_accent_onboarding, defaults_v2_migrated, prompt_usage, promptUsage";
+            "display_name, plan, subscription_proof, subscriptionProof, subscription_expires_at, subscriptionExpiresAt, created_at, theme, lang, model, agent, ai_style, ai_creativity, ai_length, accent, needs_accent_onboarding, defaults_v2_migrated, prompt_usage, promptUsage";
           let profileTimedOut = false;
           const firstRes = await Promise.race([
             supabase.from("profiles").select(profileSelect).eq("id", authUser.id).maybeSingle(),
@@ -1048,6 +1088,7 @@ function Index() {
             meta.name ||
             (authUser.email ? authUser.email.split("@")[0] : "User");
           if (!profile && !profileTimedOut && !profileErrored) {
+            // Never pass `plan: "free"` in merge insert here so a transient empty read can never downgrade an active Pro profile
             void supabase.from("profiles").insert({
               id: authUser.id,
               display_name: fallbackName,
@@ -1058,12 +1099,20 @@ function Index() {
               defaults_v2_migrated: true,
               model: "instinct",
               agent: "universal",
-              plan: "free",
             });
           }
           const cachedSubForUser = readCachedSubscription(authUser.id);
+          const profileProof = profile?.subscription_proof || profile?.subscriptionProof || null;
+          const profileExpIso = profile?.subscription_expires_at || profile?.subscriptionExpiresAt || null;
+          const profileExpMs = profileExpIso ? Date.parse(profileExpIso) : 0;
+          const hasUnexpiredProfileProof =
+            typeof profileProof === "string" &&
+            profileProof.includes(".") &&
+            (!profileExpMs || profileExpMs > Date.now());
           const resolvedPlan: Plan =
-            profile?.plan === "pro" || cachedSubForUser?.isPro ? "pro" : "free";
+            profile?.plan === "pro" || hasUnexpiredProfileProof || cachedSubForUser?.isPro
+              ? "pro"
+              : "free";
           setUser({
             id: authUser.id,
             name: fallbackName,
@@ -1440,9 +1489,21 @@ function Index() {
     window.localStorage.setItem("igseek:agent", agent);
   }, [agent, hydrated]);
 
+  const syncedPrefsSignatureRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!user || !prefsHydrated || isGuest) return;
+    if (!user || !prefsHydrated || isGuest) {
+      syncedPrefsSignatureRef.current = null;
+      return;
+    }
     const uid = user.id;
+    const signature = `${uid}|${theme}|${accent}|${lang}|${model}|${agent}`;
+    if (syncedPrefsSignatureRef.current === null) {
+      // Seed signature right after hydration so initial load does not burn a Firestore write
+      syncedPrefsSignatureRef.current = signature;
+      return;
+    }
+    if (syncedPrefsSignatureRef.current === signature) return;
+    syncedPrefsSignatureRef.current = signature;
     const handle = setTimeout(() => {
       void supabase
         .from("profiles")

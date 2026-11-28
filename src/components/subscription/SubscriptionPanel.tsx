@@ -87,14 +87,15 @@ export function SubscriptionPanel({
       onSubscriptionChange(res.subscription);
       setLicenseKey("");
       setErrorText(null);
+      const grantedDays = res.subscription.durationDays || 30;
       toast.success(
         res.recovered
           ? isRu
             ? "Подписка IGseek Pro по этому ключу успешно восстановлена!"
             : "Your IGseek Pro subscription for this key has been restored!"
           : isRu
-            ? "Ключ активирован — IGseek Pro подключён на 30 дней!"
-            : "Key redeemed — IGseek Pro is active for 30 days!",
+            ? `Ключ активирован — IGseek Pro подключён на ${grantedDays} дней!`
+            : `Key redeemed — IGseek Pro is active for ${grantedDays} days!`,
       );
     } catch (err: any) {
       const msg =

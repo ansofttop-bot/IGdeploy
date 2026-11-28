@@ -389,7 +389,7 @@ service cloud.firestore {
         && request.resource.data.redeemedAt.size() > 0
         && request.resource.data.redeemedAt.size() <= 64
         && request.resource.data.durationDays is int
-        && request.resource.data.durationDays == 30;
+        && request.resource.data.durationDays in [30, 45];
       allow update, delete: if false;
     }
 
