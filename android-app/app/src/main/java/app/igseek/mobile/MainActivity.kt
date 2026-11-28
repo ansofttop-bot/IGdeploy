@@ -112,6 +112,7 @@ class MainActivity : FragmentActivity() {
                 viewModel.setGoogleAuthLoading(false)
             }
         } else {
+            viewModel.refreshSubscriptionIfStale()
             viewModel.syncAllFromCloudIfStale()
         }
     }

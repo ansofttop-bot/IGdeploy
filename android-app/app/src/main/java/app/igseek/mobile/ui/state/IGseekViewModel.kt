@@ -89,6 +89,7 @@ data class IGseekUiState(
     val isEngineGenerating: Boolean = false,
     val engineError: String? = null,
     val subscription: SubscriptionInfo = SubscriptionInfo(),
+    val isSyncingSubscription: Boolean = false,
     val isRedeemingKey: Boolean = false,
     val keyRedeemError: String? = null,
     val toastMessage: String? = null
@@ -246,6 +247,17 @@ class IGseekViewModel(application: Application) : AndroidViewModel(application) 
 
     private var lastCloudSyncAtMs: Long = 0L
     private var cloudRateLimitUntilMs: Long = 0L
+    private var lastSubSyncAtMs: Long = 0L
+
+    fun refreshSubscriptionIfStale() {
+        val now = System.currentTimeMillis()
+        val session = _state.value.session ?: return
+        if (!session.isCloudSynced || !_state.value.isOnline) return
+        if (_state.value.isSyncingSubscription) return
+        val minInterval = if (_state.value.subscription.isPro) 120_000L else 15_000L
+        if (now - lastSubSyncAtMs < minInterval) return
+        refreshSubscription(showFeedback = false)
+    }
 
     fun syncAllFromCloudIfStale(minIntervalMs: Long = 600_000L) {
         val now = System.currentTimeMillis()
@@ -271,8 +283,17 @@ class IGseekViewModel(application: Application) : AndroidViewModel(application) 
             _state.update { it.copy(cloudSyncStatus = CloudSyncStatus.SYNCING, cloudSyncError = null) }
 
             // Always sync subscription state directly from backend even if Firestore collections hit 429
-            val apiSubInitial = runCatching { api.getSubscription(session) }.getOrNull()
+            var subRes = api.getSubscriptionDetailed(session)
+            if (subRes.unauthorized) {
+                val refreshed = getFreshSession(forceRefresh = true)
+                if (refreshed != null) {
+                    session = refreshed
+                    subRes = api.getSubscriptionDetailed(session)
+                }
+            }
+            val apiSubInitial = subRes.subscription
             if (apiSubInitial != null) {
+                lastSubSyncAtMs = System.currentTimeMillis()
                 store.saveSubscription(session.uid, apiSubInitial)
                 _state.update { st ->
                     if (apiSubInitial.isPro || !st.subscription.isPro) st.copy(subscription = apiSubInitial) else st
@@ -297,8 +318,18 @@ class IGseekViewModel(application: Application) : AndroidViewModel(application) 
                     cloudRateLimitUntilMs = System.currentTimeMillis() + 5L * 60L * 1000L
                     lastCloudSyncAtMs = System.currentTimeMillis()
                 }
-                val fallbackSub = apiSubInitial ?: runCatching { api.getSubscription(session) }.getOrNull()
+                val fallbackSub = apiSubInitial ?: run {
+                    val retryRes = api.getSubscriptionDetailed(session)
+                    if (retryRes.unauthorized) {
+                        val refreshed = getFreshSession(forceRefresh = true)
+                        if (refreshed != null) {
+                            session = refreshed
+                            api.getSubscriptionDetailed(session).subscription
+                        } else null
+                    } else retryRes.subscription
+                }
                 if (fallbackSub != null) {
+                    lastSubSyncAtMs = System.currentTimeMillis()
                     store.saveSubscription(session.uid, fallbackSub)
                 }
                 val friendlyErr = if (isRateLimit) {
@@ -412,10 +443,20 @@ class IGseekViewModel(application: Application) : AndroidViewModel(application) 
         } else {
             cachedSub ?: _state.value.subscription
         }
+        val profileSub = remoteProfile?.subscription
         val sub = when {
-            remoteProfile?.subscription?.isPro == true -> remoteProfile.subscription
-            else -> runCatching { api.getSubscription(session) }.getOrNull() ?: currentOrCachedSub
+            profileSub?.isPro == true && !profileSub.proof.isNullOrBlank() -> profileSub
+            else -> {
+                val serverSub = runCatching { api.getSubscription(session) }.getOrNull()
+                when {
+                    serverSub?.isPro == true -> serverSub
+                    profileSub?.isPro == true -> profileSub
+                    serverSub != null -> serverSub
+                    else -> currentOrCachedSub
+                }
+            }
         }
+        lastSubSyncAtMs = System.currentTimeMillis()
         store.saveSubscription(session.uid, sub)
 
         var updatedLayout = _state.value.layoutPrefs
@@ -2245,33 +2286,70 @@ class IGseekViewModel(application: Application) : AndroidViewModel(application) 
         _state.update { it.copy(showProSheet = false, keyRedeemError = null) }
     }
 
-    fun refreshSubscription() {
+    fun refreshSubscription(showFeedback: Boolean = false) {
         viewModelScope.launch {
             var session = getFreshSession() ?: return@launch
             if (session.isGuest) return@launch
-            val cached = store.loadSubscription(session.uid)
-            if (cached != null && cached.isPro && !_state.value.subscription.isPro) {
-                _state.update { it.copy(subscription = cached) }
-            }
-            var apiSub = runCatching { api.getSubscription(session) }.getOrNull()
-            if (apiSub == null) {
-                val refreshed = getFreshSession(forceRefresh = true)
-                if (refreshed != null) {
-                    session = refreshed
-                    apiSub = runCatching { api.getSubscription(session) }.getOrNull()
+            val isEn = _state.value.layoutPrefs.language == "en"
+            _state.update { it.copy(isSyncingSubscription = true) }
+            try {
+                val cached = store.loadSubscription(session.uid)
+                if (cached != null && cached.isPro && !_state.value.subscription.isPro) {
+                    _state.update { it.copy(subscription = cached) }
                 }
-            }
-            if (apiSub != null) {
-                store.saveSubscription(session.uid, apiSub)
-                _state.update { st ->
-                    if (apiSub.isPro || !st.subscription.isPro) st.copy(subscription = apiSub) else st
+                var subRes = api.getSubscriptionDetailed(session)
+                if (subRes.unauthorized) {
+                    val refreshed = getFreshSession(forceRefresh = true)
+                    if (refreshed != null) {
+                        session = refreshed
+                        subRes = api.getSubscriptionDetailed(session)
+                    }
                 }
-            } else {
-                val fromFirestore = runCatching { firestore.fetchProfile(session)?.subscription }.getOrNull()
-                if (fromFirestore != null && fromFirestore.isPro) {
-                    store.saveSubscription(session.uid, fromFirestore)
-                    _state.update { it.copy(subscription = fromFirestore) }
+                var apiSub = subRes.subscription
+                val fromFirestore = if (apiSub == null || !apiSub.isPro) {
+                    runCatching { firestore.fetchProfile(session)?.subscription }.getOrNull()
+                } else null
+
+                if (fromFirestore != null && fromFirestore.isPro && fromFirestore.proof.isNullOrBlank()) {
+                    // Server now recovers pro_lifetime / plan:pro and mints signed proof
+                    val rechecked = api.getSubscriptionDetailed(session).subscription
+                    if (rechecked != null && rechecked.isPro) {
+                        apiSub = rechecked
+                    }
                 }
+
+                val resolved = when {
+                    apiSub != null && apiSub.isPro -> apiSub
+                    fromFirestore != null && fromFirestore.isPro -> fromFirestore
+                    apiSub != null -> apiSub
+                    else -> null
+                }
+
+                if (resolved != null) {
+                    lastSubSyncAtMs = System.currentTimeMillis()
+                    store.saveSubscription(session.uid, resolved)
+                    _state.update { st ->
+                        if (resolved.isPro || !st.subscription.isPro) st.copy(subscription = resolved) else st
+                    }
+                    if (showFeedback) {
+                        showToast(
+                            if (resolved.isPro) {
+                                if (isEn) "IGseek Pro synced with your account!"
+                                else "Подписка IGseek Pro синхронизирована с аккаунтом!"
+                            } else {
+                                if (isEn) "Account checked: Free plan is active."
+                                else "Аккаунт проверен: активен план Free."
+                            }
+                        )
+                    }
+                } else if (showFeedback) {
+                    showToast(
+                        if (isEn) "Could not reach subscription server. Try again in a moment."
+                        else "Не удалось связаться с сервером подписки. Попробуйте через минуту."
+                    )
+                }
+            } finally {
+                _state.update { it.copy(isSyncingSubscription = false) }
             }
         }
     }

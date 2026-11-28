@@ -37,6 +37,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
@@ -726,6 +727,29 @@ private fun ProSubscriptionSheet(
                 )
             }
 
+            if (state.session?.isCloudSynced == true) {
+                OutlinedButton(
+                    onClick = { viewModel.refreshSubscription(showFeedback = true) },
+                    enabled = !state.isSyncingSubscription,
+                    shape = RoundedCornerShape(50),
+                    modifier = Modifier.fillMaxWidth().height(42.dp)
+                ) {
+                    if (state.isSyncingSubscription) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = palette.brand
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(if (isEn) "Syncing with account…" else "Синхронизация с аккаунтом…")
+                    } else {
+                        Icon(LucideIcons.RefreshCw, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(if (isEn) "Sync subscription from account" else "Синхронизировать подписку с аккаунтом")
+                    }
+                }
+            }
+
             IGseekGlassCard(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(18.dp),
@@ -772,7 +796,7 @@ private fun ProSubscriptionSheet(
                 label = {
                     Text(
                         if (sub.isPro) {
-                            if (isEn) "Extension key (+30 days)" else "Ключ продления (+30 дней)"
+                            if (isEn) "Extension key" else "Ключ продления"
                         } else {
                             if (isEn) "License key" else "Ключ активации"
                         }
@@ -825,7 +849,7 @@ private fun ProSubscriptionSheet(
                     Spacer(Modifier.width(8.dp))
                     Text(
                         text = if (sub.isPro) {
-                            if (isEn) "Extend Pro (+30 days)" else "Продлить Pro (+30 дней)"
+                            if (isEn) "Extend Pro with key" else "Продлить Pro ключом"
                         } else {
                             if (isEn) "Activate key" else "Активировать ключ"
                         },
@@ -836,9 +860,9 @@ private fun ProSubscriptionSheet(
 
             Text(
                 text = if (isEn) {
-                    "Each key is single-use: activates 30 days of Pro and becomes permanently invalid."
+                    "Each key is single-use: activates 30 or 45 days of Pro and becomes permanently invalid."
                 } else {
-                    "Ключ одноразовый: активирует 30 дней IGseek Pro и после использования деактивируется."
+                    "Ключ одноразовый: активирует 30 или 45 дней IGseek Pro и после использования деактивируется."
                 },
                 style = MaterialTheme.typography.labelSmall,
                 color = palette.textMuted

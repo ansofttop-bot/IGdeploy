@@ -79,6 +79,7 @@ import {
   markRegistrationProOfferSeen,
   readCachedSubscription,
   saveCachedSubscription,
+  syncSubscriptionProofToProfileFallback,
   type ClientSubscriptionState,
 } from "@/lib/subscription-client";
 import { SubscriptionPanel } from "@/components/subscription/SubscriptionPanel";
@@ -794,11 +795,26 @@ function Index() {
       if (!force && now - lastSubSyncAt < 2 * 60 * 1000) return;
       lastSubSyncAt = now;
       try {
-        const token = await getSubscriptionAuthToken();
+        let token = await getSubscriptionAuthToken();
         if (!token || cancelled) return;
-        const status = await fetchSubscriptionStatus(token, uid);
+        let status: ClientSubscriptionState;
+        try {
+          status = await fetchSubscriptionStatus(token, uid);
+        } catch (err: any) {
+          if (err?.status === 401 || String(err?.message || "").includes("(401)")) {
+            accessTokenRef.current = { token: "", fetchedAt: 0 };
+            token = await getSubscriptionAuthToken();
+            if (!token || cancelled) return;
+            status = await fetchSubscriptionStatus(token, uid);
+          } else {
+            throw err;
+          }
+        }
         if (cancelled) return;
         applySubscriptionState(status, uid);
+        if (status.isPro && status.proof && readCachedSubscription(uid)?.needsProfileHeal) {
+          void syncSubscriptionProofToProfileFallback(uid, status, { force: true, retries: 2 });
+        }
       } catch {
         // Keep cached Pro state intact on transient 429/503/network errors and schedule 1 background retry
         if (!cancelled && retryTimer === null) {
@@ -1054,7 +1070,7 @@ function Index() {
           if (cancelled) return;
 
           const profileSelect =
-            "display_name, plan, subscription_proof, subscriptionProof, subscription_expires_at, subscriptionExpiresAt, created_at, theme, lang, model, agent, ai_style, ai_creativity, ai_length, accent, needs_accent_onboarding, defaults_v2_migrated, prompt_usage, promptUsage";
+            "display_name, plan, pro_lifetime, proLifetime, subscription_status, subscriptionStatus, subscription_txn_id, subscriptionTxnId, subscription_proof, subscriptionProof, subscription_expires_at, subscriptionExpiresAt, created_at, theme, lang, model, agent, ai_style, ai_creativity, ai_length, accent, needs_accent_onboarding, defaults_v2_migrated, prompt_usage, promptUsage";
           let profileTimedOut = false;
           const firstRes = await Promise.race([
             supabase.from("profiles").select(profileSelect).eq("id", authUser.id).maybeSingle(),
@@ -1102,6 +1118,7 @@ function Index() {
             });
           }
           const cachedSubForUser = readCachedSubscription(authUser.id);
+          const isLifetimeProfile = Boolean(profile?.pro_lifetime || profile?.proLifetime);
           const profileProof = profile?.subscription_proof || profile?.subscriptionProof || null;
           const profileExpIso = profile?.subscription_expires_at || profile?.subscriptionExpiresAt || null;
           const profileExpMs = profileExpIso ? Date.parse(profileExpIso) : 0;
@@ -1109,8 +1126,26 @@ function Index() {
             typeof profileProof === "string" &&
             profileProof.includes(".") &&
             (!profileExpMs || profileExpMs > Date.now());
+          const hasValidProfilePlan =
+            isLifetimeProfile ||
+            (profile?.plan === "pro" && (!profileExpMs || profileExpMs > Date.now()));
+          if (
+            !profileTimedOut &&
+            !profileErrored &&
+            cachedSubForUser?.isPro &&
+            cachedSubForUser.proof &&
+            (!profile ||
+              profile.plan !== "pro" ||
+              !profileProof ||
+              profileProof !== cachedSubForUser.proof)
+          ) {
+            void syncSubscriptionProofToProfileFallback(authUser.id, cachedSubForUser, {
+              force: true,
+              retries: 2,
+            });
+          }
           const resolvedPlan: Plan =
-            profile?.plan === "pro" || hasUnexpiredProfileProof || cachedSubForUser?.isPro
+            hasValidProfilePlan || hasUnexpiredProfileProof || cachedSubForUser?.isPro
               ? "pro"
               : "free";
           setUser({

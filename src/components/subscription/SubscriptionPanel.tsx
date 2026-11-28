@@ -5,12 +5,15 @@ import {
   Crown,
   KeyRound,
   Loader2,
+  RefreshCw,
   ShieldCheck,
   Sparkles,
 } from "lucide-react";
 import { toast } from "sonner";
 import {
+  fetchSubscriptionStatus,
   redeemLicenseKey,
+  syncSubscriptionProofToProfileFallback,
   type ClientSubscriptionState,
 } from "@/lib/subscription-client";
 import { localeFor, type LangCode } from "@/lib/i18n";
@@ -18,7 +21,7 @@ import { localeFor, type LangCode } from "@/lib/i18n";
 /**
  * Subscription settings tab rendered inside ProfileModal ("Subscription" tab).
  * Displays Free vs Pro tier capabilities and provides one-time license key activation
- * (each valid key grants 30 days of IGseek Pro and is permanently burned upon use).
+ * (each valid key grants 30/45 days of IGseek Pro and is permanently burned upon use).
  */
 interface SubscriptionPanelProps {
   uid: string;
@@ -51,8 +54,46 @@ export function SubscriptionPanel({
 }: SubscriptionPanelProps) {
   const [licenseKey, setLicenseKey] = useState("");
   const [activating, setActivating] = useState(false);
+  const [syncing, setSyncing] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
   const isRu = lang === "ru";
+
+  const handleSyncAccount = async () => {
+    if (isGuest) {
+      onRequestAuth?.();
+      return;
+    }
+    if (syncing) return;
+    setSyncing(true);
+    try {
+      const token = await getToken();
+      if (!token) {
+        onRequestAuth?.();
+        return;
+      }
+      const next = await fetchSubscriptionStatus(token, uid);
+      onSubscriptionChange(next);
+      if (next.isPro && next.proof) {
+        await syncSubscriptionProofToProfileFallback(uid, next, { force: true, retries: 2 });
+      }
+      toast.success(
+        next.isPro
+          ? isRu
+            ? "Подписка IGseek Pro синхронизирована с аккаунтом!"
+            : "IGseek Pro synced with your account!"
+          : isRu
+            ? "Аккаунт проверен: активен план Free."
+            : "Account checked: Free plan active.",
+      );
+    } catch (err: any) {
+      toast.error(
+        err?.message ||
+          (isRu ? "Не удалось синхронизировать подписку." : "Failed to sync subscription."),
+      );
+    } finally {
+      setSyncing(false);
+    }
+  };
 
   const handleRedeem = async (e?: FormEvent) => {
     e?.preventDefault();
@@ -108,6 +149,7 @@ export function SubscriptionPanel({
     }
   };
 
+  const isLifetime = subscription.isPro && subscription.daysLeft > 3650;
   const formattedExpiry = subscription.expiresAt
     ? new Date(subscription.expiresAt).toLocaleDateString(localeFor(lang), {
         day: "numeric",
@@ -148,31 +190,53 @@ export function SubscriptionPanel({
             </div>
             <p className="text-[11px] text-muted-foreground">
               {subscription.isPro
-                ? `${t("Valid until")} ${formattedExpiry || "—"} · ${subscription.daysLeft} ${t("d. left")}`
+                ? isLifetime
+                  ? isRu
+                    ? "Активна бессрочно · синхронизирована с аккаунтом"
+                    : "Active permanently · synced with account"
+                  : `${t("Valid until")} ${formattedExpiry || "—"} · ${subscription.daysLeft} ${t("d. left")}`
                 : t("Unlimited Chat, Engine, Flow & Photos on standard models.")}
             </p>
           </div>
           <div className="text-right shrink-0">
             <div className="text-sm font-bold text-foreground">
-              {isRu ? "30 дней" : "30 days"}
+              {isLifetime
+                ? isRu
+                  ? "Бессрочно"
+                  : "Lifetime"
+                : isRu
+                  ? `${subscription.durationDays || 30} дней`
+                  : `${subscription.durationDays || 30} days`}
             </div>
             <div className="text-[10px] text-muted-foreground">
-              {isRu ? "по ключу" : "by key"}
+              {isLifetime ? "Pro" : isRu ? "по ключу" : "by key"}
             </div>
           </div>
         </div>
 
-        {subscription.isPro && subscription.lastKeyId && (
-          <div className="flex items-center justify-between border-t border-border/50 pt-2.5 text-[11px] text-muted-foreground">
-            <span className="flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400 font-medium">
-              <ShieldCheck className="h-3.5 w-3.5" />
-              {t("Automatic 30-day tracking active")}
+        <div className="flex items-center justify-between gap-2 border-t border-border/50 pt-2.5 text-[11px] text-muted-foreground">
+          {subscription.isPro && subscription.lastKeyId ? (
+            <span className="flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400 font-medium truncate">
+              <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">
+                #{subscription.lastKeyId.slice(0, 14)}
+              </span>
             </span>
-            <span className="font-mono text-[10px] opacity-80 truncate max-w-[140px]">
-              #{subscription.lastKeyId.slice(0, 14)}
+          ) : (
+            <span className="truncate">
+              {isRu ? "Облачная синхронизация аккаунта" : "Cloud account sync"}
             </span>
-          </div>
-        )}
+          )}
+          <button
+            type="button"
+            onClick={() => void handleSyncAccount()}
+            disabled={syncing}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-border/70 bg-background/70 hover:bg-background px-2.5 py-1 text-[11px] font-medium text-foreground transition-colors cursor-pointer disabled:opacity-60 shrink-0"
+          >
+            <RefreshCw className={`h-3 w-3 ${syncing ? "animate-spin" : ""}`} />
+            {isRu ? "Синхронизировать" : "Sync"}
+          </button>
+        </div>
       </div>
 
       {/* Plan Comparison */}

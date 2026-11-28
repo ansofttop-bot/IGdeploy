@@ -61,6 +61,12 @@ data class RedeemLicenseResult(
     val profileSynced: Boolean = true
 )
 
+data class SubscriptionFetchResult(
+    val subscription: SubscriptionInfo? = null,
+    val unauthorized: Boolean = false,
+    val transientError: Boolean = false
+)
+
 class IGseekApiClient(
     private val client: OkHttpClient,
     private val baseUrlProvider: () -> String,
@@ -850,6 +856,48 @@ class IGseekApiClient(
 
     // ==================== SUBSCRIPTION LICENSE KEY REDEMPTION ====================
 
+    private fun isSafeGatewayRedirectTarget(url: String, originalHost: String): Boolean {
+        val lower = url.lowercase(Locale.ROOT)
+        if (!lower.startsWith("https://")) return false
+        if (lower.contains("accounts.google.") || lower.contains("cookie_check")) return false
+        val targetHost = runCatching { java.net.URI(url).host?.lowercase(Locale.ROOT).orEmpty() }.getOrDefault("")
+        val orig = originalHost.lowercase(Locale.ROOT)
+        return targetHost == orig || targetHost.endsWith(".igseek.app") || targetHost.endsWith(".vercel.app")
+    }
+
+    private fun executeGatewayCall(
+        initialReq: Request,
+        session: AuthSession?,
+        method: String,
+        jsonBody: String? = null
+    ): okhttp3.Response {
+        var currentReq = initialReq
+        val origHost = initialReq.url.host
+        repeat(4) {
+            val res = nonRedirectClient.newCall(currentReq).execute()
+            if (res.code !in setOf(301, 302, 303, 307, 308)) {
+                return res
+            }
+            val location = res.header("Location")?.trim().orEmpty()
+            val resolvedUrl = if (location.isNotBlank()) {
+                currentReq.url.resolve(location)?.toString().orEmpty()
+            } else ""
+            res.close()
+            if (resolvedUrl.isBlank() || !isSafeGatewayRedirectTarget(resolvedUrl, origHost)) {
+                throw IllegalStateException("IGseek gateway redirect blocked")
+            }
+            val preservePost = res.code == 307 || res.code == 308
+            val nextBuilder = Request.Builder().url(resolvedUrl)
+            if (method.equals("POST", ignoreCase = true) && preservePost && jsonBody != null) {
+                nextBuilder.post(jsonBody.toRequestBody(jsonMedia))
+            } else {
+                nextBuilder.get()
+            }
+            currentReq = gatewayHeaders(nextBuilder, session).build()
+        }
+        return nonRedirectClient.newCall(currentReq).execute()
+    }
+
     private fun parseSubscriptionJson(obj: JSONObject): SubscriptionInfo = SubscriptionInfo(
         plan = obj.optString("plan", "free"),
         isPro = obj.optBoolean("isPro", false),
@@ -861,17 +909,34 @@ class IGseekApiClient(
         proof = obj.optString("proof").takeIf { it.isNotBlank() && it != "null" }
     )
 
-    suspend fun getSubscription(session: AuthSession): SubscriptionInfo? = withContext(Dispatchers.IO) {
-        if (session.isGuest || session.idToken.isBlank()) return@withContext SubscriptionInfo()
+    suspend fun getSubscriptionDetailed(session: AuthSession): SubscriptionFetchResult = withContext(Dispatchers.IO) {
+        if (session.isGuest || session.idToken.isBlank()) {
+            return@withContext SubscriptionFetchResult(subscription = SubscriptionInfo())
+        }
         val gateway = resolveGatewayUrl()
         val req = gatewayHeaders(Request.Builder().url("$gateway/api/subscription").get(), session).build()
         runCatching {
-            nonRedirectClient.newCall(req).execute().use { res ->
-                if (!res.isSuccessful) return@use null
-                parseSubscriptionJson(JSONObject(res.body?.string().orEmpty()))
+            executeGatewayCall(req, session, "GET").use { res ->
+                if (res.code == 401) {
+                    return@use SubscriptionFetchResult(unauthorized = true)
+                }
+                if (res.code == 429 || res.code >= 500) {
+                    return@use SubscriptionFetchResult(transientError = true)
+                }
+                if (!res.isSuccessful) {
+                    return@use SubscriptionFetchResult(transientError = true)
+                }
+                SubscriptionFetchResult(
+                    subscription = parseSubscriptionJson(JSONObject(res.body?.string().orEmpty()))
+                )
             }
-        }.getOrNull()
+        }.getOrElse {
+            SubscriptionFetchResult(transientError = true)
+        }
     }
+
+    suspend fun getSubscription(session: AuthSession): SubscriptionInfo? =
+        getSubscriptionDetailed(session).subscription
 
     suspend fun redeemLicenseKey(session: AuthSession, rawKey: String): RedeemLicenseResult = withContext(Dispatchers.IO) {
         val gateway = resolveGatewayUrl()
@@ -879,13 +944,14 @@ class IGseekApiClient(
             put("action", "redeem")
             put("key", rawKey.trim())
         }
+        val bodyStr = payload.toString()
         val req = gatewayHeaders(
             Request.Builder()
                 .url("$gateway/api/subscription")
-                .post(payload.toString().toRequestBody(jsonMedia)),
+                .post(bodyStr.toRequestBody(jsonMedia)),
             session
         ).build()
-        nonRedirectClient.newCall(req).execute().use { res ->
+        executeGatewayCall(req, session, "POST", bodyStr).use { res ->
             val raw = res.body?.string().orEmpty()
             val obj = runCatching { JSONObject(raw) }.getOrNull()
             if (!res.isSuccessful) {

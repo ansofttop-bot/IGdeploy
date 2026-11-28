@@ -23,6 +23,12 @@ export async function handleSubscriptionRequest(request: Request): Promise<Respo
 
     if (request.method === "GET") {
       if (!authed || !authed.isJwt) {
+        if (token) {
+          return Response.json(
+            { error: "Сессия истекла. Обновите авторизацию и повторите попытку." },
+            { status: 401 },
+          );
+        }
         return Response.json({
           plan: "free",
           isPro: false,

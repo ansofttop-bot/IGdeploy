@@ -61,12 +61,14 @@ import {
 import {
   LicenseKeyError,
   PRO_DURATION_DAYS,
+  extractProfileFallbackSubscription,
   redeemLicenseKey,
   resetLocalLicenseKeyTestState,
   resolveEffectiveUserTier,
   signSubscriptionProof,
   verifySubscriptionProof,
 } from "../src/lib/subscription-server";
+import { handleSubscriptionRequest } from "../src/routes/api/subscription";
 
 function signTestJwt(
   payload: Record<string, unknown>,
@@ -349,9 +351,9 @@ test("Subscription HMAC Proof: bound strictly to owner UID and rejects tampering
   assert.equal(verifySubscriptionProof(`${proof}x`, "uid_owner_1"), null);
 });
 
-test("License Keys: contains 68 unique SHA-256 hashes (65 x 30d + 3 x 45d), activates once, then permanently dies", async () => {
-  assert.equal(PRO_LICENSE_KEY_HASHES.size, 68);
-  assert.equal(COMPENSATION_45D_KEY_HASHES.size, 3);
+test("License Keys: contains 69 unique SHA-256 hashes (65 x 30d + 4 x 45d), activates once, then permanently dies", async () => {
+  assert.equal(PRO_LICENSE_KEY_HASHES.size, 69);
+  assert.equal(COMPENSATION_45D_KEY_HASHES.size, 4);
   for (const h of PRO_LICENSE_KEY_HASHES) {
     assert.match(h, /^[a-f0-9]{64}$/);
   }
@@ -411,6 +413,50 @@ test("License Keys: contains 68 unique SHA-256 hashes (65 x 30d + 3 x 45d), acti
   );
 
   resetLocalLicenseKeyTestState(testHash);
+});
+
+test("Subscription Sync: GET /api/subscription returns 401 on expired/invalid Bearer token and 200 Free when anonymous", async () => {
+  const anonRes = await handleSubscriptionRequest(
+    new Request("https://igseek.app/api/subscription", { method: "GET" }),
+  );
+  assert.equal(anonRes.status, 200);
+  const anonBody = (await anonRes.json()) as { isPro: boolean; plan: string };
+  assert.equal(anonBody.isPro, false);
+  assert.equal(anonBody.plan, "free");
+
+  const expiredRes = await handleSubscriptionRequest(
+    new Request("https://igseek.app/api/subscription", {
+      method: "GET",
+      headers: { Authorization: "Bearer expired.invalid.jwt" },
+    }),
+  );
+  assert.equal(expiredRes.status, 401);
+});
+
+test("Subscription Sync: extractProfileFallbackSubscription recovers pro_lifetime and unexpired plan:pro profiles", () => {
+  const now = Date.now();
+  const lifetime = extractProfileFallbackSubscription("u_life", { pro_lifetime: true }, now);
+  assert.equal(lifetime.isLifetime, true);
+  assert.ok(lifetime.active && lifetime.active.expiresAt > now);
+
+  const futureExp = new Date(now + 10 * 86_400_000).toISOString();
+  const activePro = extractProfileFallbackSubscription(
+    "u_pro",
+    { plan: "pro", subscription_expires_at: futureExp, subscription_txn_id: "key_abc" },
+    now,
+  );
+  assert.equal(activePro.isLifetime, false);
+  assert.ok(activePro.active && activePro.active.expiresAt > now);
+  assert.equal(activePro.active.txnId, "key_abc");
+
+  const pastExp = new Date(now - 86_400_000).toISOString();
+  const expiredPro = extractProfileFallbackSubscription(
+    "u_exp",
+    { plan: "pro", subscription_expires_at: pastExp },
+    now,
+  );
+  assert.equal(expiredPro.active, null);
+  assert.ok(expiredPro.expired);
 });
 
 test("PostgreSQL Migrations: UP and DOWN SQL files contain strict RLS and rollback", () => {

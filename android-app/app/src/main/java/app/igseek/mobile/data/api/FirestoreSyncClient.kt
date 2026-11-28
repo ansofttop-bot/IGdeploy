@@ -217,19 +217,27 @@ class FirestoreSyncClient(private val client: OkHttpClient) {
             ?: optStr(fields, "subscriptionExpiresAt")
         val proof = optStr(fields, "subscription_proof")
             ?: optStr(fields, "subscriptionProof")
+        val txnId = optStr(fields, "subscription_txn_id") ?: optStr(fields, "subscriptionTxnId")
         val lifetime = optBool(fields, "pro_lifetime") || optBool(fields, "proLifetime")
         val startedMs = startedAt?.let { parseIsoToMs(it, 0L) } ?: 0L
         val expiresMs = expiresAt?.let { parseIsoToMs(it, 0L) } ?: 0L
-        val daysLeft = if (expiresMs > System.currentTimeMillis()) {
-            ((expiresMs - System.currentTimeMillis()) / 86_400_000L).toInt().coerceAtLeast(1)
+        val now = System.currentTimeMillis()
+        val daysLeft = if (expiresMs > now) {
+            ((expiresMs - now) / 86_400_000L).toInt().coerceAtLeast(1)
+        } else if (plan.equals("pro", ignoreCase = true) && expiresMs == 0L) {
+            30
         } else 0
-        val derivedDurationDays = if (startedMs > 0L && expiresMs > startedMs && (expiresMs - startedMs) >= 40L * 86_400_000L) {
+        val derivedDurationDays = if (lifetime) {
+            36500
+        } else if (startedMs > 0L && expiresMs > startedMs && (expiresMs - startedMs) >= 40L * 86_400_000L) {
             45
         } else 30
         val hasValidProof = !proof.isNullOrBlank() && proof.contains('.')
+        val hasPlanPro = plan.equals("pro", ignoreCase = true) &&
+            (expiresMs > now || (expiresMs == 0L && (status.equals("active", ignoreCase = true) || !txnId.isNullOrBlank())))
         val isPro = lifetime ||
-            (plan.equals("pro", ignoreCase = true) && hasValidProof && (expiresMs == 0L || expiresMs > System.currentTimeMillis())) ||
-            (status.equals("active", ignoreCase = true) && hasValidProof && (expiresMs == 0L || expiresMs > System.currentTimeMillis()))
+            hasPlanPro ||
+            (status.equals("active", ignoreCase = true) && hasValidProof && (expiresMs == 0L || expiresMs > now))
 
         return RemoteProfileData(
             displayName = optStr(fields, "display_name") ?: optStr(fields, "displayName"),
@@ -242,7 +250,7 @@ class FirestoreSyncClient(private val client: OkHttpClient) {
                 status = if (isPro) "active" else status,
                 daysLeft = if (lifetime) 9999 else daysLeft,
                 expiresAt = expiresAt,
-                lastKeyId = optStr(fields, "subscription_txn_id") ?: optStr(fields, "subscriptionTxnId"),
+                lastKeyId = txnId ?: if (lifetime) "pro_lifetime" else null,
                 durationDays = derivedDurationDays,
                 proof = if (isPro) proof else null
             )

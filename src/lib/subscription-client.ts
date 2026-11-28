@@ -27,21 +27,33 @@ export const DEFAULT_FREE_SUBSCRIPTION: ClientSubscriptionState = {
 
 const REG_OFFER_SHOWN_PREFIX = "igseek:pro_reg_offer_shown:";
 const SUB_CACHE_PREFIX = "igseek:sub_cache_v1:";
+const SYNCED_PROOF_SESSION = new Map<string, string>();
+const IN_FLIGHT_PROFILE_SYNC = new Map<string, Promise<boolean>>();
 
 export function saveCachedSubscription(
   uid: string | null | undefined,
   state: ClientSubscriptionState | null | undefined,
+  options?: { needsProfileHeal?: boolean },
 ): void {
   if (!uid || !state || typeof window === "undefined") return;
   try {
     if (state.isPro) {
       const expMs = state.expiresAt ? Date.parse(state.expiresAt) : 0;
-      if (expMs > Date.now()) {
+      if (expMs > Date.now() || state.daysLeft > 3650) {
+        const existingRaw = window.localStorage.getItem(`${SUB_CACHE_PREFIX}${uid}`);
+        const existingParsed = existingRaw
+          ? (JSON.parse(existingRaw) as { needsProfileHeal?: boolean })
+          : null;
+        const needsProfileHeal =
+          typeof options?.needsProfileHeal === "boolean"
+            ? options.needsProfileHeal
+            : Boolean(existingParsed?.needsProfileHeal);
         window.localStorage.setItem(
           `${SUB_CACHE_PREFIX}${uid}`,
           JSON.stringify({
             subscription: state,
             cachedAt: Date.now(),
+            ...(needsProfileHeal ? { needsProfileHeal: true } : {}),
           }),
         );
         return;
@@ -55,21 +67,34 @@ export function saveCachedSubscription(
 
 export function readCachedSubscription(
   uid: string | null | undefined,
-): ClientSubscriptionState | null {
+): (ClientSubscriptionState & { needsProfileHeal?: boolean }) | null {
   if (!uid || typeof window === "undefined") return null;
   try {
     const raw = window.localStorage.getItem(`${SUB_CACHE_PREFIX}${uid}`);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as { subscription?: ClientSubscriptionState };
+    const parsed = JSON.parse(raw) as {
+      subscription?: ClientSubscriptionState;
+      needsProfileHeal?: boolean;
+    };
     const sub = parsed?.subscription;
     if (!sub || !sub.isPro) return null;
     const expMs = sub.expiresAt ? Date.parse(sub.expiresAt) : 0;
-    if (!expMs || expMs <= Date.now()) {
+    const isLifetime = sub.daysLeft > 3650 || sub.lastKeyId === "pro_lifetime";
+    if (!isLifetime && (!expMs || expMs <= Date.now())) {
       window.localStorage.removeItem(`${SUB_CACHE_PREFIX}${uid}`);
       return null;
     }
-    const daysLeft = Math.max(1, Math.ceil((expMs - Date.now()) / (24 * 60 * 60 * 1000)));
-    return { ...sub, plan: "pro", isPro: true, status: "active", daysLeft };
+    const daysLeft = isLifetime
+      ? 9999
+      : Math.max(1, Math.ceil((expMs - Date.now()) / (24 * 60 * 60 * 1000)));
+    return {
+      ...sub,
+      plan: "pro",
+      isPro: true,
+      status: "active",
+      daysLeft,
+      ...(parsed?.needsProfileHeal ? { needsProfileHeal: true } : {}),
+    };
   } catch {
     return null;
   }
@@ -99,29 +124,58 @@ export function markRegistrationProOfferSeen(uid: string | null | undefined): vo
   }
 }
 
-async function syncSubscriptionProofToProfileFallback(
+export async function syncSubscriptionProofToProfileFallback(
   uid: string,
   sub: ClientSubscriptionState,
-): Promise<void> {
-  if (!uid || uid.startsWith("local_") || !sub.isPro || !sub.proof) return;
-  try {
-    await setDoc(
-      doc(db, "profiles", uid),
-      {
-        plan: "pro",
-        subscription_status: "active",
-        ...(sub.startedAt ? { subscription_started_at: sub.startedAt } : {}),
-        ...(sub.expiresAt ? { subscription_expires_at: sub.expiresAt } : {}),
-        ...(sub.lastKeyId ? { subscription_txn_id: sub.lastKeyId } : {}),
-        subscription_pending_txn_id: null,
-        subscription_proof: sub.proof,
-        updated_at: new Date().toISOString(),
-      },
-      { merge: true },
-    );
-  } catch {
-    // Non-fatal; /api/subscription self-heals on next check with X-IGseek-Sub-Proof
+  options?: { force?: boolean; retries?: number },
+): Promise<boolean> {
+  if (!uid || uid.startsWith("local_") || !sub.isPro || !sub.proof) return false;
+  if (!options?.force && SYNCED_PROOF_SESSION.get(uid) === sub.proof) {
+    return true;
   }
+  const existing = IN_FLIGHT_PROFILE_SYNC.get(uid);
+  if (existing) return existing;
+
+  const task = (async () => {
+    const maxAttempts = Math.max(1, options?.retries ?? 1);
+    const isLifetime =
+      sub.daysLeft > 3650 ||
+      sub.lastKeyId === "pro_lifetime" ||
+      (sub.durationDays || 0) >= 36500;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      try {
+        await setDoc(
+          doc(db, "profiles", uid),
+          {
+            plan: "pro",
+            ...(isLifetime ? { pro_lifetime: true, proLifetime: true } : {}),
+            subscription_status: "active",
+            ...(sub.startedAt ? { subscription_started_at: sub.startedAt } : {}),
+            ...(sub.expiresAt ? { subscription_expires_at: sub.expiresAt } : {}),
+            ...(sub.lastKeyId ? { subscription_txn_id: sub.lastKeyId } : {}),
+            subscription_pending_txn_id: null,
+            subscription_proof: sub.proof,
+            updated_at: new Date().toISOString(),
+          },
+          { merge: true },
+        );
+        SYNCED_PROOF_SESSION.set(uid, sub.proof!);
+        saveCachedSubscription(uid, sub, { needsProfileHeal: false });
+        return true;
+      } catch {
+        if (attempt < maxAttempts - 1) {
+          const delayMs = 2000 * Math.pow(2, attempt);
+          await new Promise((r) => setTimeout(r, delayMs));
+        }
+      }
+    }
+    return false;
+  })().finally(() => {
+    IN_FLIGHT_PROFILE_SYNC.delete(uid);
+  });
+
+  IN_FLIGHT_PROFILE_SYNC.set(uid, task);
+  return task;
 }
 
 export async function fetchSubscriptionStatus(
@@ -138,7 +192,9 @@ export async function fetchSubscriptionStatus(
     headers,
   });
   if (!res.ok) {
-    throw new Error(`Subscription status error (${res.status})`);
+    const err: any = new Error(`Subscription status error (${res.status})`);
+    err.status = res.status;
+    throw err;
   }
   const data = (await res.json()) as ClientSubscriptionState;
   if (uid) {
@@ -178,9 +234,12 @@ export async function redeemLicenseKey(
   const sub = (data.subscription || DEFAULT_FREE_SUBSCRIPTION) as ClientSubscriptionState;
   if (uid) {
     setUserProStatus(uid, Boolean(sub.isPro));
-    saveCachedSubscription(uid, sub);
-    if (data.profileSynced === false && sub.isPro) {
-      void syncSubscriptionProofToProfileFallback(uid, sub);
+    const serverSynced = data.profileSynced !== false;
+    saveCachedSubscription(uid, sub, { needsProfileHeal: !serverSynced && Boolean(sub.isPro) });
+    if (serverSynced && sub.isPro && sub.proof) {
+      SYNCED_PROOF_SESSION.set(uid, sub.proof);
+    } else if (!serverSynced && sub.isPro) {
+      void syncSubscriptionProofToProfileFallback(uid, sub, { force: true, retries: 3 });
     }
   }
   if (typeof window !== "undefined") {
