@@ -24,10 +24,12 @@ import app.igseek.mobile.data.models.MessageVariant
 import app.igseek.mobile.data.models.MobileLayoutPrefs
 import app.igseek.mobile.data.models.OutboxQueuedMessage
 import app.igseek.mobile.data.models.ProjectFolder
+import app.igseek.mobile.data.models.SubscriptionInfo
 import app.igseek.mobile.data.models.TaskEventItem
 import app.igseek.mobile.data.models.WebSourceItem
 import org.json.JSONArray
 import org.json.JSONObject
+import java.time.Instant
 
 class LocalStore(context: Context) : SQLiteOpenHelper(context, "igseek_mobile.db", null, 4) {
 
@@ -196,6 +198,64 @@ class LocalStore(context: Context) : SQLiteOpenHelper(context, "igseek_mobile.db
 
     fun clearSession() {
         prefs.edit().remove("auth_session").apply()
+    }
+
+    fun saveSubscription(uid: String?, sub: SubscriptionInfo) {
+        if (uid.isNullOrBlank()) return
+        val key = "sub_cache_v1_$uid"
+        if (!sub.isPro) {
+            prefs.edit().remove(key).apply()
+            return
+        }
+        val expMs = sub.expiresAt?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrDefault(0L) } ?: 0L
+        if (expMs in 1..System.currentTimeMillis()) {
+            prefs.edit().remove(key).apply()
+            return
+        }
+        val obj = JSONObject().apply {
+            put("plan", sub.plan)
+            put("isPro", sub.isPro)
+            put("status", sub.status)
+            put("daysLeft", sub.daysLeft)
+            put("expiresAt", sub.expiresAt ?: JSONObject.NULL)
+            put("lastKeyId", sub.lastKeyId ?: JSONObject.NULL)
+            put("durationDays", sub.durationDays)
+            put("proof", sub.proof ?: JSONObject.NULL)
+        }
+        prefs.edit().putString(key, obj.toString()).apply()
+    }
+
+    fun loadSubscription(uid: String?): SubscriptionInfo? {
+        if (uid.isNullOrBlank()) return null
+        val key = "sub_cache_v1_$uid"
+        val raw = prefs.getString(key, null) ?: return null
+        return runCatching {
+            val o = JSONObject(raw)
+            val isPro = o.optBoolean("isPro", false)
+            if (!isPro) return@runCatching null
+            val expiresAt = o.optString("expiresAt").takeIf { it.isNotBlank() && it != "null" }
+            val now = System.currentTimeMillis()
+            val expMs = expiresAt?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrDefault(0L) } ?: 0L
+            if (expMs > 0L && expMs <= now) {
+                prefs.edit().remove(key).apply()
+                return@runCatching null
+            }
+            val daysLeft = if (expMs > now) {
+                ((expMs - now) / 86_400_000L).toInt().coerceAtLeast(1)
+            } else {
+                o.optInt("daysLeft", 30)
+            }
+            SubscriptionInfo(
+                plan = "pro",
+                isPro = true,
+                status = "active",
+                daysLeft = daysLeft,
+                expiresAt = expiresAt,
+                lastKeyId = o.optString("lastKeyId").takeIf { it.isNotBlank() && it != "null" },
+                durationDays = o.optInt("durationDays", 30),
+                proof = o.optString("proof").takeIf { it.isNotBlank() && it != "null" }
+            )
+        }.getOrNull()
     }
 
     fun getLastSyncedUid(): String? = prefs.getString("last_synced_uid", null)

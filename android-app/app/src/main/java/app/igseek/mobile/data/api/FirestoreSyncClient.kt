@@ -22,6 +22,19 @@ import org.json.JSONObject
 import java.time.Instant
 import java.time.format.DateTimeFormatter
 
+enum class ProfileSyncStatus {
+    OK,
+    NOT_FOUND,
+    RATE_LIMITED,
+    ERROR
+}
+
+data class ProfileFetchResult(
+    val status: ProfileSyncStatus,
+    val profile: RemoteProfileData? = null,
+    val httpCode: Int = 0
+)
+
 data class RemoteProfileData(
     val displayName: String? = null,
     val theme: String? = null,
@@ -121,11 +134,13 @@ class FirestoreSyncClient(private val client: OkHttpClient) {
                 .header("Authorization", "Bearer ${session.idToken}")
                 .post(queryBody.toString().toRequestBody(jsonMedia))
                 .build()
+            var rateLimited = false
             runCatching {
                 client.newCall(req).execute().use { res ->
                     val raw = res.body?.string().orEmpty()
                     if (!res.isSuccessful) {
                         lastError = IllegalStateException("IGseek cloud sync error (${res.code})")
+                        if (res.code == 429) rateLimited = true
                         return@use
                     }
                     anySucceeded = true
@@ -141,6 +156,13 @@ class FirestoreSyncClient(private val client: OkHttpClient) {
                     }
                 }
             }.onFailure { lastError = it }
+            if (rateLimited) {
+                throw lastError!!
+            }
+            // Skip duplicate legacy userId query whenever primary user_id query found docs
+            if (ownerField == "user_id" && anySucceeded && results.isNotEmpty()) {
+                break
+            }
         }
         if (!anySucceeded && lastError != null) {
             throw lastError!!
@@ -184,51 +206,83 @@ class FirestoreSyncClient(private val client: OkHttpClient) {
 
     // ==================== PROFILE & SUBSCRIPTION ====================
 
-    suspend fun fetchProfile(session: AuthSession): RemoteProfileData? = withContext(Dispatchers.IO) {
-        if (!canSync(session)) return@withContext null
+    private fun parseProfileDocument(fields: JSONObject): RemoteProfileData {
+        val plan = optStr(fields, "plan") ?: "free"
+        val status = optStr(fields, "subscription_status")
+            ?: optStr(fields, "subscriptionStatus")
+            ?: plan
+        val expiresAt = optStr(fields, "subscription_expires_at")
+            ?: optStr(fields, "subscriptionExpiresAt")
+        val proof = optStr(fields, "subscription_proof")
+            ?: optStr(fields, "subscriptionProof")
+        val lifetime = optBool(fields, "pro_lifetime") || optBool(fields, "proLifetime")
+        val expiresMs = expiresAt?.let { parseIsoToMs(it, 0L) } ?: 0L
+        val daysLeft = if (expiresMs > System.currentTimeMillis()) {
+            ((expiresMs - System.currentTimeMillis()) / 86_400_000L).toInt().coerceAtLeast(1)
+        } else 0
+        val hasValidProof = !proof.isNullOrBlank() && proof.contains('.')
+        val isPro = lifetime ||
+            (plan.equals("pro", ignoreCase = true) && hasValidProof && (expiresMs == 0L || expiresMs > System.currentTimeMillis())) ||
+            (status.equals("active", ignoreCase = true) && hasValidProof && (expiresMs == 0L || expiresMs > System.currentTimeMillis()))
+
+        return RemoteProfileData(
+            displayName = optStr(fields, "display_name") ?: optStr(fields, "displayName"),
+            theme = optStr(fields, "theme"),
+            accent = optStr(fields, "accent"),
+            lang = optStr(fields, "lang"),
+            subscription = SubscriptionInfo(
+                plan = if (isPro) "pro" else "free",
+                isPro = isPro,
+                status = if (isPro) "active" else status,
+                daysLeft = if (lifetime) 9999 else daysLeft,
+                expiresAt = expiresAt,
+                lastKeyId = optStr(fields, "subscription_txn_id") ?: optStr(fields, "subscriptionTxnId"),
+                durationDays = 30,
+                proof = if (isPro) proof else null
+            )
+        )
+    }
+
+    suspend fun fetchProfileResult(session: AuthSession): ProfileFetchResult = withContext(Dispatchers.IO) {
+        if (!canSync(session)) return@withContext ProfileFetchResult(ProfileSyncStatus.ERROR)
         val safeUid = sanitizeDocId(session.uid)
         val req = Request.Builder()
             .url("${docsBaseUrl()}/profiles/$safeUid")
             .header("Authorization", "Bearer ${session.idToken}")
             .get()
             .build()
-        client.newCall(req).execute().use { res ->
-            val raw = res.body?.string().orEmpty()
-            if (res.code == 404) return@use null
-            if (!res.isSuccessful) {
-                throw IllegalStateException("IGseek cloud profile sync error (${res.code})")
+        runCatching {
+            client.newCall(req).execute().use { res ->
+                val raw = res.body?.string().orEmpty()
+                if (res.code == 404) {
+                    return@use ProfileFetchResult(ProfileSyncStatus.NOT_FOUND, httpCode = 404)
+                }
+                if (res.code == 429) {
+                    return@use ProfileFetchResult(ProfileSyncStatus.RATE_LIMITED, httpCode = 429)
+                }
+                if (!res.isSuccessful) {
+                    return@use ProfileFetchResult(ProfileSyncStatus.ERROR, httpCode = res.code)
+                }
+                val obj = JSONObject(raw)
+                val fields = obj.optJSONObject("fields")
+                    ?: return@use ProfileFetchResult(ProfileSyncStatus.NOT_FOUND, httpCode = 200)
+                ProfileFetchResult(ProfileSyncStatus.OK, parseProfileDocument(fields), httpCode = res.code)
             }
-            val obj = JSONObject(raw)
-            val fields = obj.optJSONObject("fields") ?: return@use null
-            val plan = optStr(fields, "plan") ?: "free"
-            val status = optStr(fields, "subscription_status")
-                ?: optStr(fields, "subscriptionStatus")
-                ?: plan
-            val expiresAt = optStr(fields, "subscription_expires_at")
-                ?: optStr(fields, "subscriptionExpiresAt")
-            val lifetime = optBool(fields, "pro_lifetime") || optBool(fields, "proLifetime")
-            val expiresMs = expiresAt?.let { parseIsoToMs(it, 0L) } ?: 0L
-            val daysLeft = if (expiresMs > System.currentTimeMillis()) {
-                ((expiresMs - System.currentTimeMillis()) / 86_400_000L).toInt().coerceAtLeast(1)
-            } else 0
-            val isPro = lifetime || plan.equals("pro", ignoreCase = true) ||
-                (status.equals("active", ignoreCase = true) && (expiresMs == 0L || expiresMs > System.currentTimeMillis()))
+        }.getOrElse {
+            ProfileFetchResult(ProfileSyncStatus.ERROR)
+        }
+    }
 
-            RemoteProfileData(
-                displayName = optStr(fields, "display_name") ?: optStr(fields, "displayName"),
-                theme = optStr(fields, "theme"),
-                accent = optStr(fields, "accent"),
-                lang = optStr(fields, "lang"),
-                subscription = SubscriptionInfo(
-                    plan = if (isPro) "pro" else "free",
-                    isPro = isPro,
-                    status = if (isPro) "active" else status,
-                    daysLeft = if (lifetime) 9999 else daysLeft,
-                    expiresAt = expiresAt,
-                    lastKeyId = optStr(fields, "subscription_txn_id") ?: optStr(fields, "subscriptionTxnId"),
-                    durationDays = 30
-                )
-            )
+    suspend fun fetchProfile(session: AuthSession): RemoteProfileData? = withContext(Dispatchers.IO) {
+        val result = fetchProfileResult(session)
+        when (result.status) {
+            ProfileSyncStatus.OK -> result.profile
+            ProfileSyncStatus.NOT_FOUND -> null
+            ProfileSyncStatus.RATE_LIMITED -> throw IllegalStateException("IGseek cloud profile sync error (429)")
+            ProfileSyncStatus.ERROR -> {
+                val codeLabel = if (result.httpCode > 0) " (${result.httpCode})" else ""
+                throw IllegalStateException("IGseek cloud profile sync error$codeLabel")
+            }
         }
     }
 
@@ -237,10 +291,18 @@ class FirestoreSyncClient(private val client: OkHttpClient) {
         theme: String,
         accent: String,
         lang: String
-    ) = withContext(Dispatchers.IO) {
-        if (!canSync(session)) return@withContext
-        val existing = runCatching { fetchProfile(session) }.getOrNull()
-        if (existing != null) return@withContext
+    ): RemoteProfileData? = withContext(Dispatchers.IO) {
+        if (!canSync(session)) return@withContext null
+        val existingRes = fetchProfileResult(session)
+        when (existingRes.status) {
+            ProfileSyncStatus.OK -> return@withContext existingRes.profile
+            ProfileSyncStatus.RATE_LIMITED -> throw IllegalStateException("IGseek cloud profile sync error (429)")
+            ProfileSyncStatus.ERROR -> {
+                val codeLabel = if (existingRes.httpCode > 0) " (${existingRes.httpCode})" else ""
+                throw IllegalStateException("IGseek cloud profile sync error$codeLabel")
+            }
+            ProfileSyncStatus.NOT_FOUND -> Unit
+        }
 
         val safeUid = sanitizeDocId(session.uid)
         val now = nowIso()
@@ -277,6 +339,7 @@ class FirestoreSyncClient(private val client: OkHttpClient) {
             .patch(JSONObject().put("fields", fields).toString().toRequestBody(jsonMedia))
             .build()
         runCatching { client.newCall(req).execute().close() }
+        null
     }
 
     suspend fun saveProfilePrefs(
@@ -395,12 +458,11 @@ class FirestoreSyncClient(private val client: OkHttpClient) {
         deleteDocument(session, "chats", chatId)
     }
 
-    suspend fun fetchMessagesForChat(session: AuthSession, chatId: String): List<ChatMessageItem> = withContext(Dispatchers.IO) {
-        if (!canSync(session)) return@withContext emptyList()
-        val all = runUserCollectionQuery(session, "chat_messages", 400)
+    suspend fun fetchAllUserMessages(session: AuthSession, limit: Int = 300): Map<String, List<ChatMessageItem>> = withContext(Dispatchers.IO) {
+        if (!canSync(session)) return@withContext emptyMap()
+        val all = runUserCollectionQuery(session, "chat_messages", limit)
         all.mapNotNull { (id, f) ->
             val msgChatId = optStr(f, "chat_id") ?: optStr(f, "chatId") ?: return@mapNotNull null
-            if (msgChatId != chatId) return@mapNotNull null
             val role = optStr(f, "role") ?: "assistant"
             val content = optStr(f, "content") ?: ""
             val reasoning = optStr(f, "reasoning") ?: ""
@@ -416,7 +478,12 @@ class FirestoreSyncClient(private val client: OkHttpClient) {
                 images = imgs,
                 createdAtMs = parseIsoToMs(createdAt, pos)
             )
-        }.sortedBy { it.createdAtMs }
+        }.sortedBy { it.createdAtMs }.groupBy { it.chatId }
+    }
+
+    suspend fun fetchMessagesForChat(session: AuthSession, chatId: String): List<ChatMessageItem> = withContext(Dispatchers.IO) {
+        if (!canSync(session)) return@withContext emptyList()
+        fetchAllUserMessages(session, 350)[chatId].orEmpty()
     }
 
     private fun parseFirestoreImages(field: JSONObject?): List<GeneratedImageItem> {

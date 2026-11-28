@@ -74,8 +74,11 @@ import { getDeviceFingerprint } from "@/lib/device-fingerprint";
 import {
   DEFAULT_FREE_SUBSCRIPTION,
   fetchSubscriptionStatus,
+  getStoredSubscriptionProof,
   hasSeenRegistrationProOffer,
   markRegistrationProOfferSeen,
+  readCachedSubscription,
+  saveCachedSubscription,
   type ClientSubscriptionState,
 } from "@/lib/subscription-client";
 import { SubscriptionPanel } from "@/components/subscription/SubscriptionPanel";
@@ -727,6 +730,7 @@ function Index() {
     setSubscriptionState(next);
     if (uid) {
       setUserProStatus(uid, Boolean(next.isPro));
+      saveCachedSubscription(uid, next);
     }
     setUser((prev) => {
       if (!prev) return prev;
@@ -749,6 +753,12 @@ function Index() {
     let cancelled = false;
     const uid = user.id;
 
+    // Immediately hydrate any valid cached Pro subscription so UI never flashes Free during 429/cold starts
+    const cachedSub = readCachedSubscription(uid);
+    if (cachedSub && cachedSub.isPro) {
+      applySubscriptionState(cachedSub, uid);
+    }
+
     try {
       const justRegistered = window.localStorage.getItem("igseek:just_registered_uid");
       if (justRegistered && (justRegistered === "1" || justRegistered === uid)) {
@@ -761,7 +771,11 @@ function Index() {
       // ignore storage errors
     }
 
-    const syncSubscription = async () => {
+    let lastSubSyncAt = 0;
+    const syncSubscription = async (force = false) => {
+      const now = Date.now();
+      if (!force && now - lastSubSyncAt < 2 * 60 * 1000) return;
+      lastSubSyncAt = now;
       try {
         const token = await getSubscriptionAuthToken();
         if (!token || cancelled) return;
@@ -769,21 +783,21 @@ function Index() {
         if (cancelled) return;
         applySubscriptionState(status, uid);
       } catch {
-        // non-blocking
+        // Keep cached Pro state intact on transient 429/503/network errors
       }
     };
 
-    void syncSubscription();
+    void syncSubscription(true);
 
     const onFocus = () => {
       if (document.visibilityState === "visible") {
-        void syncSubscription();
+        void syncSubscription(false);
       }
     };
     window.addEventListener("focus", onFocus);
     document.addEventListener("visibilitychange", onFocus);
     const periodicTimer = window.setInterval(() => {
-      void syncSubscription();
+      void syncSubscription(true);
     }, 10 * 60 * 1000);
 
     return () => {
@@ -1004,7 +1018,7 @@ function Index() {
           let profileTimedOut = false;
           const firstRes = await Promise.race([
             supabase.from("profiles").select(profileSelect).eq("id", authUser.id).maybeSingle(),
-            new Promise<{ data: null }>((resolve) =>
+            new Promise<{ data: null; error?: any }>((resolve) =>
               setTimeout(() => {
                 profileTimedOut = true;
                 resolve({ data: null });
@@ -1012,7 +1026,8 @@ function Index() {
             ),
           ]);
           let profile = firstRes?.data ?? null;
-          if (!profile && !profileTimedOut && !cancelled) {
+          let profileErrored = Boolean(firstRes && "error" in firstRes && firstRes.error);
+          if (!profile && !profileTimedOut && !profileErrored && !cancelled) {
             await new Promise((r) => setTimeout(r, 250));
             if (cancelled) return;
             const retryRes = await withDeadline(
@@ -1021,6 +1036,7 @@ function Index() {
               { data: null, error: null },
             );
             profile = retryRes?.data ?? null;
+            profileErrored = Boolean(retryRes?.error);
           }
           if (cancelled) return;
 
@@ -1031,7 +1047,7 @@ function Index() {
             meta.full_name ||
             meta.name ||
             (authUser.email ? authUser.email.split("@")[0] : "User");
-          if (!profile && !profileTimedOut) {
+          if (!profile && !profileTimedOut && !profileErrored) {
             void supabase.from("profiles").insert({
               id: authUser.id,
               display_name: fallbackName,
@@ -1045,11 +1061,14 @@ function Index() {
               plan: "free",
             });
           }
+          const cachedSubForUser = readCachedSubscription(authUser.id);
+          const resolvedPlan: Plan =
+            profile?.plan === "pro" || cachedSubForUser?.isPro ? "pro" : "free";
           setUser({
             id: authUser.id,
             name: fallbackName,
             email: authUser.email ?? "",
-            plan: (profile?.plan as Plan) ?? "free",
+            plan: resolvedPlan,
             since: profile?.created_at ?? new Date().toISOString(),
           });
           setNeedsAccentOnboarding(
@@ -2039,12 +2058,14 @@ function Index() {
         },
       });
 
+      const subProof = getStoredSubscriptionProof(user?.id);
       const runStreamAttempt = async () => {
         const res = await fetch("/api/chat", {
           method: "POST",
           headers: {
             "content-type": "application/json",
             ...(accessToken ? { authorization: `Bearer ${accessToken}` } : {}),
+            ...(subProof ? { "x-igseek-sub-proof": subProof } : {}),
             ...(deviceFp ? { "x-device-fp": deviceFp } : {}),
           },
           body: requestPayload,
@@ -3644,11 +3665,13 @@ function Index() {
                           token = data.session?.access_token ?? "";
                           if (token) accessTokenRef.current = { token, fetchedAt: Date.now() };
                         }
+                        const subProof = getStoredSubscriptionProof(user?.id);
                         const res = await fetch("/api/chat", {
                           method: "POST",
                           headers: {
                             "content-type": "application/json",
                             ...(token ? { authorization: `Bearer ${token}` } : {}),
+                            ...(subProof ? { "x-igseek-sub-proof": subProof } : {}),
                           },
                           body: JSON.stringify({
                             messages: [{ role: "user", content: draft }],
@@ -4173,11 +4196,13 @@ function Index() {
                               token = data.session?.access_token ?? "";
                               if (token) accessTokenRef.current = { token, fetchedAt: Date.now() };
                             }
+                            const subProof = getStoredSubscriptionProof(user?.id);
                             const res = await fetch("/api/chat", {
                               method: "POST",
                               headers: {
                                 "content-type": "application/json",
                                 ...(token ? { authorization: `Bearer ${token}` } : {}),
+                                ...(subProof ? { "x-igseek-sub-proof": subProof } : {}),
                               },
                               body: JSON.stringify({
                                 messages: [{ role: "user", content: input.trim() }],
@@ -9957,11 +9982,13 @@ Engine Studio automatically parses these blocks and writes files directly into t
       const unifiedLibItems = collectLocalUnifiedLibrary({ userId: cloudUid || usageUid, chats, projects });
       const accessToken = sessionRes?.data?.session?.access_token;
 
+      const subProof = getStoredSubscriptionProof(cloudUid || usageUid);
       const res = await fetch("/api/chat", {
         method: "POST",
         headers: {
           "content-type": "application/json",
           ...(accessToken ? { authorization: `Bearer ${accessToken}` } : {}),
+          ...(subProof ? { "x-igseek-sub-proof": subProof } : {}),
         },
         body: JSON.stringify({
           messages: [

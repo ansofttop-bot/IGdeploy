@@ -984,7 +984,11 @@ class FirestoreQueryBuilder<T = any> {
         toSave = this.fitRecordToFirestoreLimit(toSave);
 
         if (explicitId) {
-          await setDoc(doc(db, this.collectionName, explicitId), toSave);
+          if (this.collectionName === 'profiles') {
+            await setDoc(doc(db, this.collectionName, explicitId), toSave, { merge: true });
+          } else {
+            await setDoc(doc(db, this.collectionName, explicitId), toSave);
+          }
           return normalizeDocData(explicitId, toSave);
         }
         const docRef = await addDoc(collection(db, this.collectionName), toSave);
@@ -1813,8 +1817,8 @@ export const firebaseClient = {
         try {
           const profileRef = doc(db, 'profiles', uid);
           const profileSnap = await withTimeout(getDoc(profileRef), 4000, 'firestore/timeout').catch(() => null);
-          if (!profileSnap || !profileSnap.exists() || isNewUser) {
-            isNewUser = !profileSnap || !profileSnap.exists() || isNewUser;
+          if ((profileSnap && !profileSnap.exists()) || isNewUser) {
+            isNewUser = (profileSnap != null && !profileSnap.exists()) || isNewUser;
             const preFp = await withTimeout(fpPromise, 1500, 'fp/timeout').catch(() => '');
             const { usage: baselineUsage, resetAt: baselineResetAt, fp } = await withTimeout(
               resolveRegistrationPromptUsage(uid, preFp),

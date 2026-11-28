@@ -19,6 +19,8 @@ export async function handleSubscriptionRequest(request: Request): Promise<Respo
     const token = authHeader.replace(/^Bearer\s+/i, "").trim();
     const authed = await getUserFromToken(token);
 
+    const subProofHeader = request.headers.get("x-igseek-sub-proof") || null;
+
     if (request.method === "GET") {
       if (!authed || !authed.isJwt) {
         return Response.json({
@@ -33,7 +35,7 @@ export async function handleSubscriptionRequest(request: Request): Promise<Respo
         });
       }
 
-      const state = await getUserSubscriptionStatus(authed);
+      const state = await getUserSubscriptionStatus(authed, subProofHeader);
       return Response.json(state);
     }
 
@@ -62,6 +64,7 @@ export async function handleSubscriptionRequest(request: Request): Promise<Respo
 
       const result = await redeemLicenseKey(authed, rawKey, {
         clientIp: getClientIp(request),
+        fallbackProof: subProofHeader,
       });
 
       return Response.json(result);

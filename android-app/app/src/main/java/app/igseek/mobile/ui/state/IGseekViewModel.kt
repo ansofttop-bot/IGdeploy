@@ -162,6 +162,7 @@ class IGseekViewModel(application: Application) : AndroidViewModel(application) 
         val cachedMemories = store.loadCachedMemories()
         val engineProjects = store.listEngineProjects()
         val outbox = store.listOutbox()
+        val cachedSub = session?.let { store.loadSubscription(it.uid) } ?: SubscriptionInfo()
 
         _state.update {
             it.copy(
@@ -184,7 +185,8 @@ class IGseekViewModel(application: Application) : AndroidViewModel(application) 
                 memories = cachedMemories,
                 engineProjects = engineProjects,
                 activeEngineProjectId = engineProjects.firstOrNull()?.id,
-                outboxCount = outbox.size
+                outboxCount = outbox.size,
+                subscription = cachedSub
             )
         }
 
@@ -207,7 +209,7 @@ class IGseekViewModel(application: Application) : AndroidViewModel(application) 
                 if (online) {
                     flushOfflineOutbox()
                     val s = _state.value.session
-                    if (s != null && s.isCloudSynced) syncAllFromCloud()
+                    if (s != null && s.isCloudSynced) syncAllFromCloudIfStale(180_000L)
                 }
             }
         }
@@ -243,12 +245,14 @@ class IGseekViewModel(application: Application) : AndroidViewModel(application) 
     // ==================== CLOUD FIRESTORE SYNC ====================
 
     private var lastCloudSyncAtMs: Long = 0L
+    private var cloudRateLimitUntilMs: Long = 0L
 
-    fun syncAllFromCloudIfStale(minIntervalMs: Long = 20_000L) {
+    fun syncAllFromCloudIfStale(minIntervalMs: Long = 180_000L) {
         val now = System.currentTimeMillis()
         val session = _state.value.session ?: return
         if (!session.isCloudSynced || !_state.value.isOnline) return
         if (_state.value.cloudSyncStatus == CloudSyncStatus.SYNCING) return
+        if (now < cloudRateLimitUntilMs) return
         if (now - lastCloudSyncAtMs < minIntervalMs) return
         syncAllFromCloud()
     }
@@ -278,10 +282,35 @@ class IGseekViewModel(application: Application) : AndroidViewModel(application) 
             }
 
             finalAttempt.onFailure { err ->
-                _state.update {
-                    it.copy(
+                val rawMsg = err.message.orEmpty()
+                val isRateLimit = rawMsg.contains("429")
+                if (isRateLimit) {
+                    cloudRateLimitUntilMs = System.currentTimeMillis() + 5L * 60L * 1000L
+                    lastCloudSyncAtMs = System.currentTimeMillis()
+                }
+                // Even if Firestore is rate-limited (429), refresh subscription via /api/subscription
+                val fallbackSub = runCatching { api.getSubscription(session) }.getOrNull()
+                if (fallbackSub != null) {
+                    store.saveSubscription(session.uid, fallbackSub)
+                }
+                val friendlyErr = if (isRateLimit) {
+                    if (_state.value.layoutPrefs.language == "en") {
+                        "Cloud quota paused (429). Local data & Pro stay active."
+                    } else {
+                        "Пауза облака (лимит запросов 429). Данные и Pro сохранены."
+                    }
+                } else {
+                    rawMsg.take(180).ifBlank { "Не удалось синхронизироваться с облаком" }
+                }
+                _state.update { st ->
+                    val nextSub = when {
+                        fallbackSub != null && (fallbackSub.isPro || !st.subscription.isPro) -> fallbackSub
+                        else -> st.subscription
+                    }
+                    st.copy(
                         cloudSyncStatus = CloudSyncStatus.ERROR,
-                        cloudSyncError = err.message?.take(180) ?: "Не удалось синхронизироваться с облаком"
+                        cloudSyncError = friendlyErr,
+                        subscription = nextSub
                     )
                 }
             }
@@ -290,11 +319,13 @@ class IGseekViewModel(application: Application) : AndroidViewModel(application) 
 
     private suspend fun performCloudSync(session: AuthSession) {
         val lp = _state.value.layoutPrefs
-        runCatching {
-            firestore.ensureProfileExists(session, if (lp.darkTheme) "dark" else "light", lp.accent.id, lp.language)
-        }
+        val remoteProfile = firestore.ensureProfileExists(
+            session,
+            if (lp.darkTheme) "dark" else "light",
+            lp.accent.id,
+            lp.language
+        )
 
-        val remoteProfile = firestore.fetchProfile(session)
         val remoteProjects = firestore.fetchProjects(session)
         val remoteChats = firestore.fetchChats(session)
         val remoteMemories = firestore.fetchMemories(session)
@@ -367,11 +398,17 @@ class IGseekViewModel(application: Application) : AndroidViewModel(application) 
         remoteEngine.forEach { store.upsertEngineProject(it) }
         val mergedEngine = store.listEngineProjects()
 
-        val sub = if (remoteProfile != null) {
-            remoteProfile.subscription
+        val cachedSub = store.loadSubscription(session.uid)
+        val currentOrCachedSub = if (_state.value.subscription.isPro) {
+            _state.value.subscription
         } else {
-            runCatching { api.getSubscription(session) }.getOrDefault(_state.value.subscription)
+            cachedSub ?: _state.value.subscription
         }
+        val sub = when {
+            remoteProfile?.subscription?.isPro == true -> remoteProfile.subscription
+            else -> runCatching { api.getSubscription(session) }.getOrNull() ?: currentOrCachedSub
+        }
+        store.saveSubscription(session.uid, sub)
 
         var updatedLayout = _state.value.layoutPrefs
         if (remoteProfile != null) {
@@ -395,10 +432,11 @@ class IGseekViewModel(application: Application) : AndroidViewModel(application) 
             mergedChats.first().id
         }
 
-        // Pull remote messages for active chat and pre-cache up to 4 other recent synced chats
-        val chatIdsToFetch = (listOf(activeId) + remoteChats.take(5).map { it.id }).distinct()
-        for (cid in chatIdsToFetch) {
-            val remoteMsgs = runCatching { firestore.fetchMessagesForChat(session, cid) }.getOrDefault(emptyList())
+        // Fetch messages once for all chats (eliminates N*2 repeated Firestore scans)
+        val groupedRemoteMsgs = runCatching { firestore.fetchAllUserMessages(session, 300) }.getOrDefault(emptyMap())
+        val chatIdsToSync = (listOf(activeId) + remoteChats.take(5).map { it.id }).distinct()
+        for (cid in chatIdsToSync) {
+            val remoteMsgs = groupedRemoteMsgs[cid].orEmpty()
             val remoteMsgIds = remoteMsgs.map { it.id }.toSet()
             store.listMessages(cid).filter { it.id !in remoteMsgIds && !it.isError }.forEachIndexed { idx, msg ->
                 runCatching { firestore.syncMessage(session, msg, idx + 1) }
@@ -408,6 +446,7 @@ class IGseekViewModel(application: Application) : AndroidViewModel(application) 
         val activeMessages = store.listMessages(activeId)
 
         lastCloudSyncAtMs = System.currentTimeMillis()
+        cloudRateLimitUntilMs = 0L
         _state.update { st ->
             st.copy(
                 cloudSyncStatus = CloudSyncStatus.SYNCED,
@@ -480,7 +519,8 @@ class IGseekViewModel(application: Application) : AndroidViewModel(application) 
                         authError = null,
                         needsAccentOnboarding = false,
                         cloudSyncStatus = CloudSyncStatus.SYNCING,
-                        cloudSyncError = null
+                        cloudSyncError = null,
+                        subscription = store.loadSubscription(session.uid) ?: SubscriptionInfo()
                     )
                 }
                 syncAllFromCloud()
@@ -514,12 +554,9 @@ class IGseekViewModel(application: Application) : AndroidViewModel(application) 
                         authError = null,
                         needsAccentOnboarding = true,
                         cloudSyncStatus = CloudSyncStatus.SYNCING,
-                        cloudSyncError = null
+                        cloudSyncError = null,
+                        subscription = store.loadSubscription(session.uid) ?: SubscriptionInfo()
                     )
-                }
-                val lp = _state.value.layoutPrefs
-                viewModelScope.launch {
-                    firestore.ensureProfileExists(session, if (lp.darkTheme) "dark" else "light", lp.accent.id, lp.language)
                 }
                 syncAllFromCloud()
             }.onFailure { err ->
@@ -686,14 +723,11 @@ class IGseekViewModel(application: Application) : AndroidViewModel(application) 
                 authError = null,
                 needsAccentOnboarding = false,
                 cloudSyncStatus = CloudSyncStatus.SYNCING,
-                cloudSyncError = null
+                cloudSyncError = null,
+                subscription = store.loadSubscription(session.uid) ?: it.subscription
             )
         }
         if (session.isCloudSynced) {
-            val lp = _state.value.layoutPrefs
-            viewModelScope.launch {
-                firestore.ensureProfileExists(session, if (lp.darkTheme) "dark" else "light", lp.accent.id, lp.language)
-            }
             syncAllFromCloud()
         }
     }
@@ -2204,14 +2238,22 @@ class IGseekViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             val session = getFreshSession() ?: return@launch
             if (session.isGuest) return@launch
-            val fromFirestore = firestore.fetchProfile(session)?.subscription
-            if (fromFirestore != null) {
+            val cached = store.loadSubscription(session.uid)
+            if (cached != null && cached.isPro && !_state.value.subscription.isPro) {
+                _state.update { it.copy(subscription = cached) }
+            }
+            val fromFirestore = runCatching { firestore.fetchProfile(session)?.subscription }.getOrNull()
+            if (fromFirestore != null && fromFirestore.isPro) {
+                store.saveSubscription(session.uid, fromFirestore)
                 _state.update { it.copy(subscription = fromFirestore) }
             }
             runCatching { api.getSubscription(session) }
                 .onSuccess { sub ->
-                    _state.update { st ->
-                        if (sub.isPro || !st.subscription.isPro) st.copy(subscription = sub) else st
+                    if (sub != null) {
+                        store.saveSubscription(session.uid, sub)
+                        _state.update { st ->
+                            if (sub.isPro || !st.subscription.isPro) st.copy(subscription = sub) else st
+                        }
                     }
                 }
         }
@@ -2235,6 +2277,7 @@ class IGseekViewModel(application: Application) : AndroidViewModel(application) 
             _state.update { it.copy(isRedeemingKey = true, keyRedeemError = null) }
             runCatching { api.redeemLicenseKey(session, clean) }
                 .onSuccess { sub ->
+                    store.saveSubscription(session.uid, sub)
                     _state.update {
                         it.copy(
                             isRedeemingKey = false,

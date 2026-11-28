@@ -9,6 +9,7 @@ export interface ClientSubscriptionState {
   daysLeft: number;
   lastKeyId: string | null;
   durationDays: number;
+  proof?: string | null;
 }
 
 export const DEFAULT_FREE_SUBSCRIPTION: ClientSubscriptionState = {
@@ -20,9 +21,64 @@ export const DEFAULT_FREE_SUBSCRIPTION: ClientSubscriptionState = {
   daysLeft: 0,
   lastKeyId: null,
   durationDays: 30,
+  proof: null,
 };
 
 const REG_OFFER_SHOWN_PREFIX = "igseek:pro_reg_offer_shown:";
+const SUB_CACHE_PREFIX = "igseek:sub_cache_v1:";
+
+export function saveCachedSubscription(
+  uid: string | null | undefined,
+  state: ClientSubscriptionState | null | undefined,
+): void {
+  if (!uid || !state || typeof window === "undefined") return;
+  try {
+    if (state.isPro) {
+      const expMs = state.expiresAt ? Date.parse(state.expiresAt) : 0;
+      if (expMs > Date.now()) {
+        window.localStorage.setItem(
+          `${SUB_CACHE_PREFIX}${uid}`,
+          JSON.stringify({
+            subscription: state,
+            cachedAt: Date.now(),
+          }),
+        );
+        return;
+      }
+    }
+    window.localStorage.removeItem(`${SUB_CACHE_PREFIX}${uid}`);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function readCachedSubscription(
+  uid: string | null | undefined,
+): ClientSubscriptionState | null {
+  if (!uid || typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(`${SUB_CACHE_PREFIX}${uid}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { subscription?: ClientSubscriptionState };
+    const sub = parsed?.subscription;
+    if (!sub || !sub.isPro) return null;
+    const expMs = sub.expiresAt ? Date.parse(sub.expiresAt) : 0;
+    if (!expMs || expMs <= Date.now()) {
+      window.localStorage.removeItem(`${SUB_CACHE_PREFIX}${uid}`);
+      return null;
+    }
+    const daysLeft = Math.max(1, Math.ceil((expMs - Date.now()) / (24 * 60 * 60 * 1000)));
+    return { ...sub, plan: "pro", isPro: true, status: "active", daysLeft };
+  } catch {
+    return null;
+  }
+}
+
+export function getStoredSubscriptionProof(uid: string | null | undefined): string | null {
+  const cached = readCachedSubscription(uid);
+  const proof = cached?.proof;
+  return typeof proof === "string" && proof.includes(".") ? proof : null;
+}
 
 export function hasSeenRegistrationProOffer(uid: string | null | undefined): boolean {
   if (!uid || typeof window === "undefined") return true;
@@ -46,9 +102,14 @@ export async function fetchSubscriptionStatus(
   token: string,
   uid?: string | null,
 ): Promise<ClientSubscriptionState> {
+  const cachedProof = getStoredSubscriptionProof(uid);
+  const headers: Record<string, string> = {};
+  if (token) headers.Authorization = `Bearer ${token}`;
+  if (cachedProof) headers["X-IGseek-Sub-Proof"] = cachedProof;
+
   const res = await fetch("/api/subscription", {
     method: "GET",
-    headers: token ? { Authorization: `Bearer ${token}` } : {},
+    headers,
   });
   if (!res.ok) {
     throw new Error(`Subscription status error (${res.status})`);
@@ -56,6 +117,7 @@ export async function fetchSubscriptionStatus(
   const data = (await res.json()) as ClientSubscriptionState;
   if (uid) {
     setUserProStatus(uid, Boolean(data.isPro));
+    saveCachedSubscription(uid, data);
   }
   return data;
 }
@@ -66,13 +128,16 @@ export async function redeemLicenseKey(
   uid?: string | null,
 ): Promise<{
   redeemed: boolean;
+  recovered?: boolean;
   subscription: ClientSubscriptionState;
 }> {
+  const cachedProof = getStoredSubscriptionProof(uid);
   const res = await fetch("/api/subscription", {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
       Authorization: `Bearer ${token}`,
+      ...(cachedProof ? { "X-IGseek-Sub-Proof": cachedProof } : {}),
     },
     body: JSON.stringify({
       action: "redeem",
@@ -86,9 +151,11 @@ export async function redeemLicenseKey(
   const sub = (data.subscription || DEFAULT_FREE_SUBSCRIPTION) as ClientSubscriptionState;
   if (uid) {
     setUserProStatus(uid, Boolean(sub.isPro));
+    saveCachedSubscription(uid, sub);
   }
   return {
     redeemed: Boolean(data.redeemed),
+    recovered: Boolean(data.recovered),
     subscription: sub,
   };
 }

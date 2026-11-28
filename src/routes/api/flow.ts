@@ -157,7 +157,7 @@ export async function handleFlowRequest(request: Request): Promise<Response> {
         const parsed = PlanSchema.parse(body);
         const tierInfo = authed
           ? await Promise.race([
-              resolveEffectiveUserTier(authed).catch(() => ({ tier: "free" as const, isPro: false, expiresAt: null })),
+              resolveEffectiveUserTier(authed, request.headers.get("x-igseek-sub-proof")).catch(() => ({ tier: "free" as const, isPro: false, expiresAt: null })),
               new Promise<{ tier: "pro" | "free"; isPro: boolean; expiresAt: string | null }>((resolve) =>
                 setTimeout(() => resolve({ tier: "free", isPro: false, expiresAt: null }), 650),
               ),
@@ -184,7 +184,7 @@ export async function handleFlowRequest(request: Request): Promise<Response> {
         const effectiveScope = userScope || `ephemeral_${Date.now()}`;
         const tierInfo = authed
           ? await Promise.race([
-              resolveEffectiveUserTier(authed).catch(() => ({ tier: "free" as const, isPro: false, expiresAt: null })),
+              resolveEffectiveUserTier(authed, request.headers.get("x-igseek-sub-proof")).catch(() => ({ tier: "free" as const, isPro: false, expiresAt: null })),
               new Promise<{ tier: "pro" | "free"; isPro: boolean; expiresAt: string | null }>((resolve) =>
                 setTimeout(() => resolve({ tier: "free", isPro: false, expiresAt: null }), 650),
               ),

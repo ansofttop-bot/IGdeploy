@@ -997,9 +997,10 @@ export async function handleChatPost(request: Request): Promise<Response> {
                 new Promise<null>((resolve) => setTimeout(() => resolve(null), 1500)),
               ])
             : null;
+          const subProofHeader = request.headers.get("x-igseek-sub-proof");
           const tierEnh = authedEnh
             ? await Promise.race([
-                resolveEffectiveUserTier(authedEnh).catch(() => ({ tier: "free" as const, isPro: false, expiresAt: null })),
+                resolveEffectiveUserTier(authedEnh, subProofHeader).catch(() => ({ tier: "free" as const, isPro: false, expiresAt: null })),
                 new Promise<{ tier: "pro" | "free"; isPro: boolean; expiresAt: string | null }>((resolve) =>
                   setTimeout(() => resolve({ tier: "free", isPro: false, expiresAt: null }), 1200),
                 ),
@@ -1214,7 +1215,7 @@ export async function handleChatPost(request: Request): Promise<Response> {
                 : Promise.resolve([]),
               authed
                 ? Promise.race([
-                    resolveEffectiveUserTier(authed).catch(() => ({ tier: "free" as const, isPro: false, expiresAt: null })),
+                    resolveEffectiveUserTier(authed, request.headers.get("x-igseek-sub-proof")).catch(() => ({ tier: "free" as const, isPro: false, expiresAt: null })),
                     new Promise<{ tier: "pro" | "free"; isPro: boolean; expiresAt: string | null }>((resolve) =>
                       setTimeout(() => resolve({ tier: "free", isPro: false, expiresAt: null }), 650),
                     ),

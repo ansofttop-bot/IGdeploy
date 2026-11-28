@@ -266,7 +266,8 @@ data class SubscriptionInfo(
     val daysLeft: Int = 0,
     val expiresAt: String? = null,
     val lastKeyId: String? = null,
-    val durationDays: Int = 30
+    val durationDays: Int = 30,
+    val proof: String? = null
 )
 
 data class PushNotificationEvent(

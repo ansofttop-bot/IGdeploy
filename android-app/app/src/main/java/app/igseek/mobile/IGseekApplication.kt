@@ -39,6 +39,13 @@ class IGseekApplication : Application() {
         networkMonitor = NetworkMonitor(this)
         authApi = FirebaseAuthApi(okHttpClient)
         firestoreSync = FirestoreSyncClient(okHttpClient)
-        apiClient = IGseekApiClient(okHttpClient) { localStore.getServerBaseUrl() }
+        apiClient = IGseekApiClient(
+            client = okHttpClient,
+            baseUrlProvider = { localStore.getServerBaseUrl() },
+            subProofProvider = {
+                val uid = localStore.loadSession()?.uid
+                localStore.loadSubscription(uid)?.proof
+            }
+        )
     }
 }

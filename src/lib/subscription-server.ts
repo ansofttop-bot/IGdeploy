@@ -40,6 +40,7 @@ export interface SubscriptionState {
   daysLeft: number;
   lastKeyId: string | null;
   durationDays: number;
+  proof?: string;
 }
 
 interface SignedProofPayload {
@@ -65,10 +66,22 @@ export class LicenseKeyError extends Error {
   }
 }
 
-// Deterministic fallback secret derived from project/database identity so separate
-// Vercel serverless instances (/api/subscription, /api/chat, cold starts) verify
-// the exact same HMAC proof even when SUBSCRIPTION_SIGNING_SECRET is not set.
-const DETERMINISTIC_FALLBACK_SECRET = crypto
+// Primary deterministic secret independent of mutable LLM keys so rotating OPENROUTER_API_KEY
+// never invalidates active customer proofs; legacy OPENROUTER-salted secret stays accepted on verify.
+const STABLE_FALLBACK_SECRET = crypto
+  .createHash("sha256")
+  .update(
+    [
+      "igseek-pro-hmac-v3",
+      PROJECT_ID,
+      DATABASE_ID,
+      (firebaseConfig as any).appId || "",
+    ].join("|"),
+    "utf8",
+  )
+  .digest("hex");
+
+const LEGACY_FALLBACK_SECRET = crypto
   .createHash("sha256")
   .update(
     [
@@ -81,7 +94,11 @@ const DETERMINISTIC_FALLBACK_SECRET = crypto
     "utf8",
   )
   .digest("hex");
-const TIER_CACHE = new Map<string, { isPro: boolean; expiresAtMs: number; checkedAt: number }>();
+
+const TIER_CACHE = new Map<
+  string,
+  { isPro: boolean; expiresAtMs: number; startedAtMs?: number; txnId?: string; proof?: string; checkedAt: number }
+>();
 const TIER_CACHE_TTL_MS = 45_000;
 
 // In-memory lock set + failed-attempt sliding window limiter (10 failures / 15 min)
@@ -94,7 +111,16 @@ const RATE_LIMIT_MAX_FAILURES = 10;
 function getSigningSecret(): string {
   const explicit = (process.env.SUBSCRIPTION_SIGNING_SECRET || "").trim();
   if (explicit) return explicit;
-  return DETERMINISTIC_FALLBACK_SECRET;
+  return STABLE_FALLBACK_SECRET;
+}
+
+function getVerificationSecrets(): string[] {
+  const secrets = new Set<string>();
+  const explicit = (process.env.SUBSCRIPTION_SIGNING_SECRET || "").trim();
+  if (explicit) secrets.add(explicit);
+  secrets.add(STABLE_FALLBACK_SECRET);
+  secrets.add(LEGACY_FALLBACK_SECRET);
+  return Array.from(secrets);
 }
 
 export function signSubscriptionProof(payload: SignedProofPayload): string {
@@ -116,15 +142,20 @@ export function verifySubscriptionProof(
   const [encoded, sig] = parts;
   if (!encoded || !sig) return null;
 
-  const expectedSig = crypto
-    .createHmac("sha256", getSigningSecret())
-    .update(encoded)
-    .digest("base64url");
-
   const sigBuf = Buffer.from(sig);
-  const expectedBuf = Buffer.from(expectedSig);
-  if (sigBuf.length !== expectedBuf.length) return null;
-  if (!crypto.timingSafeEqual(sigBuf, expectedBuf)) return null;
+  let signatureMatched = false;
+  for (const secret of getVerificationSecrets()) {
+    const expectedSig = crypto
+      .createHmac("sha256", secret)
+      .update(encoded)
+      .digest("base64url");
+    const expectedBuf = Buffer.from(expectedSig);
+    if (sigBuf.length === expectedBuf.length && crypto.timingSafeEqual(sigBuf, expectedBuf)) {
+      signatureMatched = true;
+      break;
+    }
+  }
+  if (!signatureMatched) return null;
 
   try {
     const parsed = JSON.parse(Buffer.from(encoded, "base64url").toString("utf-8")) as SignedProofPayload;
@@ -247,25 +278,63 @@ function encodeFirestoreField(val: unknown): Record<string, any> {
   return { stringValue: String(val) };
 }
 
-async function fetchUserProfileDoc(authed: AuthedUser): Promise<Record<string, any> | null> {
-  if (!authed.isJwt || !PROJECT_ID) return null;
+function isTransientHttpStatus(status: number): boolean {
+  return status === 429 || status === 500 || status === 502 || status === 503 || status === 504;
+}
+
+async function fetchWithRetry(
+  url: string,
+  init: RequestInit,
+  attempts = 3,
+): Promise<Response> {
+  let lastError: unknown = null;
+  for (let i = 0; i < attempts; i++) {
+    try {
+      const res = await fetch(url, init);
+      if (!isTransientHttpStatus(res.status) || i === attempts - 1) {
+        return res;
+      }
+    } catch (err) {
+      lastError = err;
+      if (i === attempts - 1) throw err;
+    }
+    const backoffMs = 180 * Math.pow(2, i) + Math.floor(Math.random() * 90);
+    await new Promise((r) => setTimeout(r, backoffMs));
+  }
+  throw lastError instanceof Error ? lastError : new Error("Firestore request failed");
+}
+
+type FirestoreProfileResult =
+  | { status: "ok"; fields: Record<string, any> }
+  | { status: "not_found" }
+  | { status: "transient_error"; httpStatus?: number };
+
+async function fetchUserProfileDocWithStatus(authed: AuthedUser): Promise<FirestoreProfileResult> {
+  if (!authed.isJwt || !PROJECT_ID) return { status: "not_found" };
   try {
-    const res = await fetch(`${FIRESTORE_REST_BASE}/profiles/${encodeURIComponent(authed.id)}`, {
-      method: "GET",
-      headers: {
-        Authorization: `Bearer ${authed.token}`,
+    const res = await fetchWithRetry(
+      `${FIRESTORE_REST_BASE}/profiles/${encodeURIComponent(authed.id)}`,
+      {
+        method: "GET",
+        headers: {
+          Authorization: `Bearer ${authed.token}`,
+        },
       },
-    });
-    if (!res.ok) return null;
+      2,
+    );
+    if (res.status === 404) return { status: "not_found" };
+    if (!res.ok) {
+      return { status: "transient_error", httpStatus: res.status };
+    }
     const doc = (await res.json()) as { fields?: Record<string, any> };
-    if (!doc.fields) return null;
+    if (!doc.fields) return { status: "not_found" };
     const out: Record<string, any> = {};
     for (const [k, v] of Object.entries(doc.fields)) {
       out[k] = decodeFirestoreField(v);
     }
-    return out;
+    return { status: "ok", fields: out };
   } catch {
-    return null;
+    return { status: "transient_error" };
   }
 }
 
@@ -282,7 +351,7 @@ async function patchUserProfileFields(
     for (const [k, v] of Object.entries(fields)) {
       encodedFields[k] = encodeFirestoreField(v);
     }
-    const res = await fetch(
+    const res = await fetchWithRetry(
       `${FIRESTORE_REST_BASE}/profiles/${encodeURIComponent(authed.id)}?${params}`,
       {
         method: "PATCH",
@@ -292,6 +361,7 @@ async function patchUserProfileFields(
         },
         body: JSON.stringify({ fields: encodedFields }),
       },
+      3,
     );
     return res.ok;
   } catch {
@@ -299,60 +369,90 @@ async function patchUserProfileFields(
   }
 }
 
+async function fetchRedeemedKeyRecord(
+  authed: AuthedUser,
+  keyHash: string,
+): Promise<LocalRedeemedRecord | null> {
+  if (!authed.isJwt || !PROJECT_ID) return null;
+  try {
+    const res = await fetchWithRetry(
+      `${FIRESTORE_REST_BASE}/redeemed_keys/${encodeURIComponent(keyHash)}`,
+      {
+        method: "GET",
+        headers: { Authorization: `Bearer ${authed.token}` },
+      },
+      2,
+    );
+    if (!res.ok) return null;
+    const doc = (await res.json()) as { fields?: Record<string, any> };
+    if (!doc.fields) return null;
+    const redeemedBy = String(decodeFirestoreField(doc.fields.redeemedBy) || "");
+    const redeemedAt = String(decodeFirestoreField(doc.fields.redeemedAt) || "");
+    const durationDays = Number(decodeFirestoreField(doc.fields.durationDays) || PRO_DURATION_DAYS);
+    if (!redeemedBy) return null;
+    return { redeemedBy, redeemedAt, durationDays };
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Atomically claims a license key in Firestore via create-only POST
  * (`/redeemed_keys?documentId={keyHash}`).
- * Firestore guarantees that only ONE caller can ever create a given document ID;
- * every subsequent attempt receives 409 ALREADY_EXISTS and the key stays dead forever.
+ * Returns `{ alreadyOwnedBySelf, redeemedAt }` if the exact same user had already claimed this key
+ * (allowing automatic recovery if their profile update previously failed under 429).
  */
 async function claimKeyAtomicallyInFirestore(
   authed: AuthedUser,
   keyHash: string,
   redeemedAt: string,
-): Promise<void> {
-  if (!authed.isJwt || !PROJECT_ID) return;
+): Promise<{ alreadyOwnedBySelf: boolean; originalRedeemedAt?: string }> {
+  if (!authed.isJwt || !PROJECT_ID) return { alreadyOwnedBySelf: false };
 
-  const res = await fetch(
-    `${FIRESTORE_REST_BASE}/redeemed_keys?documentId=${encodeURIComponent(keyHash)}`,
-    {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${authed.token}`,
-      },
-      body: JSON.stringify({
-        fields: {
-          redeemedBy: encodeFirestoreField(authed.id),
-          redeemedAt: encodeFirestoreField(redeemedAt),
-          durationDays: encodeFirestoreField(PRO_DURATION_DAYS),
+  let res: Response;
+  try {
+    res = await fetchWithRetry(
+      `${FIRESTORE_REST_BASE}/redeemed_keys?documentId=${encodeURIComponent(keyHash)}`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${authed.token}`,
         },
-      }),
-    },
-  );
-
-  if (res.ok) return;
-
-  if (res.status === 409) {
-    markRedeemedLocally(keyHash, "already_used", redeemedAt);
-    throw new LicenseKeyError("Этот ключ уже был использован.", 409);
+        body: JSON.stringify({
+          fields: {
+            redeemedBy: encodeFirestoreField(authed.id),
+            redeemedAt: encodeFirestoreField(redeemedAt),
+            durationDays: encodeFirestoreField(PRO_DURATION_DAYS),
+          },
+        }),
+      },
+      3,
+    );
+  } catch {
+    throw new LicenseKeyError(
+      "Сервис облачной базы временно недоступен. Попробуйте через минуту — ключ не сгорел.",
+      503,
+    );
   }
 
-  // Some Firestore rule evaluations return 403 when a create-only doc already exists
-  if (res.status === 403) {
-    try {
-      const checkRes = await fetch(
-        `${FIRESTORE_REST_BASE}/redeemed_keys/${encodeURIComponent(keyHash)}`,
-        {
-          method: "GET",
-          headers: { Authorization: `Bearer ${authed.token}` },
-        },
-      );
-      if (checkRes.ok) {
-        markRedeemedLocally(keyHash, "already_used", redeemedAt);
-        throw new LicenseKeyError("Этот ключ уже был использован.", 409);
+  if (res.ok) return { alreadyOwnedBySelf: false };
+
+  if (res.status === 409 || res.status === 403) {
+    const existing = await fetchRedeemedKeyRecord(authed, keyHash);
+    if (existing) {
+      if (existing.redeemedBy === authed.id) {
+        return {
+          alreadyOwnedBySelf: true,
+          originalRedeemedAt: existing.redeemedAt || redeemedAt,
+        };
       }
-    } catch (err) {
-      if (err instanceof LicenseKeyError) throw err;
+      markRedeemedLocally(keyHash, existing.redeemedBy, existing.redeemedAt || redeemedAt);
+      throw new LicenseKeyError("Этот ключ уже был использован другим аккаунтом.", 409);
+    }
+    if (res.status === 409) {
+      markRedeemedLocally(keyHash, "already_used", redeemedAt);
+      throw new LicenseKeyError("Этот ключ уже был использован.", 409);
     }
     throw new LicenseKeyError(
       "Не удалось подтвердить ключ в облачной базе. Обновите сессию и попробуйте снова.",
@@ -360,8 +460,15 @@ async function claimKeyAtomicallyInFirestore(
     );
   }
 
+  if (res.status === 429) {
+    throw new LicenseKeyError(
+      "Облачная база перегружена запросами (429). Подождите 1 минуту и попробуйте снова — ваш ключ не сгорел.",
+      503,
+    );
+  }
+
   throw new LicenseKeyError(
-    `Сервис активации временно недоступен (${res.status}). Попробуйте чуть позже.`,
+    `Сервис активации временно недоступен (${res.status}). Попробуйте чуть позже — ключ не сгорел.`,
     503,
   );
 }
@@ -372,6 +479,7 @@ function buildSubscriptionState(params: {
   expiresAt: string | null;
   lastKeyId: string | null;
   wasExpired?: boolean;
+  proof?: string;
 }): SubscriptionState {
   const now = Date.now();
   const expMs = params.expiresAt ? Date.parse(params.expiresAt) : 0;
@@ -393,6 +501,7 @@ function buildSubscriptionState(params: {
     daysLeft,
     lastKeyId: params.lastKeyId,
     durationDays: PRO_DURATION_DAYS,
+    ...(params.proof ? { proof: params.proof } : {}),
   };
 }
 
@@ -403,8 +512,12 @@ export function invalidateUserTierCache(uid: string): void {
 /**
  * Authoritatively checks whether an authenticated user currently has an active Pro subscription.
  * Requires a valid server-signed HMAC proof tied to `authed.id` AND an unexpired `expiresAt`.
+ * Survives transient Firestore 429/5xx errors using TIER_CACHE and verified `X-IGseek-Sub-Proof`.
  */
-export async function resolveEffectiveUserTier(authed: AuthedUser | null): Promise<{
+export async function resolveEffectiveUserTier(
+  authed: AuthedUser | null,
+  fallbackProofHeader?: string | null,
+): Promise<{
   tier: "pro" | "free";
   isPro: boolean;
   expiresAt: string | null;
@@ -424,31 +537,81 @@ export async function resolveEffectiveUserTier(authed: AuthedUser | null): Promi
     };
   }
 
-  const profile = await fetchUserProfileDoc(authed);
-  if (!profile) {
-    TIER_CACHE.set(authed.id, { isPro: false, expiresAtMs: 0, checkedAt: now });
+  const profileRes = await fetchUserProfileDocWithStatus(authed);
+
+  if (profileRes.status === "transient_error") {
+    if (cached && cached.isPro && cached.expiresAtMs > now) {
+      return {
+        tier: "pro",
+        isPro: true,
+        expiresAt: new Date(cached.expiresAtMs).toISOString(),
+      };
+    }
+    const verifiedHeader = verifySubscriptionProof(fallbackProofHeader, authed.id);
+    if (verifiedHeader && verifiedHeader.expiresAt > now) {
+      TIER_CACHE.set(authed.id, {
+        isPro: true,
+        expiresAtMs: verifiedHeader.expiresAt,
+        startedAtMs: verifiedHeader.startedAt,
+        txnId: verifiedHeader.txnId,
+        proof: fallbackProofHeader || undefined,
+        checkedAt: now,
+      });
+      return {
+        tier: "pro",
+        isPro: true,
+        expiresAt: new Date(verifiedHeader.expiresAt).toISOString(),
+      };
+    }
     return { tier: "free", isPro: false, expiresAt: null };
   }
 
-  const proofToken = profile.subscription_proof || profile.subscriptionProof || null;
-  const verified = verifySubscriptionProof(proofToken, authed.id);
-  if (verified && verified.expiresAt > now) {
+  const profile = profileRes.status === "ok" ? profileRes.fields : null;
+  const profileProofToken = profile?.subscription_proof || profile?.subscriptionProof || null;
+  const verifiedProfile = verifySubscriptionProof(profileProofToken, authed.id);
+  const verifiedHeader = verifySubscriptionProof(fallbackProofHeader, authed.id);
+  const bestVerified =
+    verifiedProfile && verifiedProfile.expiresAt > now
+      ? verifiedProfile
+      : verifiedHeader && verifiedHeader.expiresAt > now
+        ? verifiedHeader
+        : verifiedProfile || verifiedHeader;
+
+  if (bestVerified && bestVerified.expiresAt > now) {
+    const freshProof = signSubscriptionProof(bestVerified);
+    // Self-heal profile in Firestore if profile doc was wiped/missing or proof was upgraded
+    if (!verifiedProfile || profile?.plan !== "pro") {
+      void patchUserProfileFields(authed, {
+        plan: "pro",
+        subscription_status: "active",
+        subscription_started_at: new Date(bestVerified.startedAt).toISOString(),
+        subscription_expires_at: new Date(bestVerified.expiresAt).toISOString(),
+        subscription_txn_id: bestVerified.txnId,
+        subscription_pending_txn_id: null,
+        subscription_proof: freshProof,
+        updated_at: new Date().toISOString(),
+      });
+    }
     TIER_CACHE.set(authed.id, {
       isPro: true,
-      expiresAtMs: verified.expiresAt,
+      expiresAtMs: bestVerified.expiresAt,
+      startedAtMs: bestVerified.startedAt,
+      txnId: bestVerified.txnId,
+      proof: freshProof,
       checkedAt: now,
     });
     return {
       tier: "pro",
       isPro: true,
-      expiresAt: new Date(verified.expiresAt).toISOString(),
+      expiresAt: new Date(bestVerified.expiresAt).toISOString(),
     };
   }
 
-  if (profile.plan === "pro" && (!verified || verified.expiresAt <= now)) {
+  // Only downgrade Firestore plan when proof is genuinely expired (never wipe on transient unknown state)
+  if (profile?.plan === "pro" && bestVerified && bestVerified.expiresAt <= now) {
     void patchUserProfileFields(authed, {
       plan: "free",
-      subscription_status: verified ? "expired" : "free",
+      subscription_status: "expired",
       updated_at: new Date().toISOString(),
     });
   }
@@ -460,6 +623,8 @@ export async function resolveEffectiveUserTier(authed: AuthedUser | null): Promi
 /**
  * Redeems a single-use IGseek Pro license key for 30 days (or extends an active Pro
  * subscription by +30 days) and permanently burns the key so it can never be reused.
+ * Automatically repairs/restores Pro if this same account previously claimed the key
+ * while profile sync failed due to transient 429/503.
  */
 export async function redeemLicenseKey(
   authed: AuthedUser,
@@ -468,9 +633,11 @@ export async function redeemLicenseKey(
     clientIp?: string;
     skipFirestore?: boolean;
     extraAllowedHashes?: ReadonlySet<string>;
+    fallbackProof?: string | null;
   },
 ): Promise<{
   redeemed: true;
+  recovered?: boolean;
   subscription: SubscriptionState;
 }> {
   const actorKey = `${authed.id}:${options?.clientIp || "direct"}`;
@@ -491,8 +658,21 @@ export async function redeemLicenseKey(
     throw new LicenseKeyError("Неверный ключ активации. Проверьте правильность ввода.", 400);
   }
 
-  if (IN_FLIGHT_KEYS.has(keyHash) || isRedeemedLocally(keyHash)) {
+  if (IN_FLIGHT_KEYS.has(keyHash)) {
+    throw new LicenseKeyError("Этот ключ сейчас активируется. Подождите пару секунд.", 409);
+  }
+
+  if (options?.skipFirestore && isRedeemedLocally(keyHash)) {
     throw new LicenseKeyError("Этот ключ уже был использован.", 409);
+  }
+
+  if (!options?.skipFirestore && isRedeemedLocally(keyHash)) {
+    const localRec = readLocalRedeemedStore()[keyHash];
+    const remoteRec = await fetchRedeemedKeyRecord(authed, keyHash);
+    const owner = remoteRec?.redeemedBy || localRec?.redeemedBy;
+    if (!owner || owner !== authed.id) {
+      throw new LicenseKeyError("Этот ключ уже был использован.", 409);
+    }
   }
 
   IN_FLIGHT_KEYS.add(keyHash);
@@ -500,28 +680,53 @@ export async function redeemLicenseKey(
   const redeemedAtIso = new Date(now).toISOString();
 
   try {
-    if (!options?.skipFirestore) {
-      await claimKeyAtomicallyInFirestore(authed, keyHash, redeemedAtIso);
-    }
+    let recovered = false;
+    let recoveredStartedAtMs = now;
 
-    // Double-check local lock after await and permanently burn key locally as well
-    if (isRedeemedLocally(keyHash)) {
+    if (!options?.skipFirestore) {
+      const claim = await claimKeyAtomicallyInFirestore(authed, keyHash, redeemedAtIso);
+      if (claim.alreadyOwnedBySelf) {
+        const origMs = claim.originalRedeemedAt ? Date.parse(claim.originalRedeemedAt) : now;
+        const validOrigMs = Number.isFinite(origMs) && origMs > 0 ? origMs : now;
+        if (validOrigMs + PRO_DURATION_MS <= now) {
+          throw new LicenseKeyError("Срок действия этого ключа (30 дней) уже истёк.", 409);
+        }
+        recovered = true;
+        recoveredStartedAtMs = validOrigMs;
+      }
+    } else if (isRedeemedLocally(keyHash)) {
       throw new LicenseKeyError("Этот ключ уже был использован.", 409);
     }
-    markRedeemedLocally(keyHash, authed.id, redeemedAtIso);
 
-    const profile = options?.skipFirestore ? null : await fetchUserProfileDoc(authed);
-    const existingProof = verifySubscriptionProof(
-      profile?.subscription_proof || profile?.subscriptionProof,
-      authed.id,
-    );
-
-    const baseStart =
-      existingProof && existingProof.expiresAt > now ? existingProof.expiresAt : now;
-    const startedAtMs =
-      existingProof && existingProof.expiresAt > now ? existingProof.startedAt : now;
-    const expiresAtMs = baseStart + PRO_DURATION_MS;
     const keyTag = `key_${keyHash.slice(0, 12)}`;
+    const profileRes = options?.skipFirestore
+      ? ({ status: "not_found" } as const)
+      : await fetchUserProfileDocWithStatus(authed);
+    const profile = profileRes.status === "ok" ? profileRes.fields : null;
+    const existingProof =
+      verifySubscriptionProof(profile?.subscription_proof || profile?.subscriptionProof, authed.id) ||
+      verifySubscriptionProof(options?.fallbackProof, authed.id);
+
+    let startedAtMs: number;
+    let expiresAtMs: number;
+
+    if (recovered) {
+      if (existingProof && existingProof.expiresAt > now && existingProof.txnId === keyTag) {
+        startedAtMs = existingProof.startedAt;
+        expiresAtMs = existingProof.expiresAt;
+      } else {
+        startedAtMs = recoveredStartedAtMs;
+        expiresAtMs = recoveredStartedAtMs + PRO_DURATION_MS;
+      }
+      markRedeemedLocally(keyHash, authed.id, new Date(recoveredStartedAtMs).toISOString());
+    } else {
+      markRedeemedLocally(keyHash, authed.id, redeemedAtIso);
+      const baseStart =
+        existingProof && existingProof.expiresAt > now ? existingProof.expiresAt : now;
+      startedAtMs =
+        existingProof && existingProof.expiresAt > now ? existingProof.startedAt : now;
+      expiresAtMs = baseStart + PRO_DURATION_MS;
+    }
 
     const proof = signSubscriptionProof({
       uid: authed.id,
@@ -543,23 +748,28 @@ export async function redeemLicenseKey(
         subscription_txn_id: keyTag,
         subscription_pending_txn_id: null,
         subscription_proof: proof,
-        updated_at: redeemedAtIso,
+        updated_at: new Date().toISOString(),
       });
     }
 
     TIER_CACHE.set(authed.id, {
       isPro: true,
       expiresAtMs,
+      startedAtMs,
+      txnId: keyTag,
+      proof,
       checkedAt: Date.now(),
     });
 
     return {
       redeemed: true,
+      ...(recovered ? { recovered: true } : {}),
       subscription: buildSubscriptionState({
         isPro: true,
         startedAt: startedIso,
         expiresAt: expiresIso,
         lastKeyId: keyTag,
+        proof,
       }),
     };
   } finally {
@@ -569,18 +779,93 @@ export async function redeemLicenseKey(
 
 /**
  * Fetches current subscription status for the authenticated user and automatically
- * expires lapsed subscriptions.
+ * expires lapsed subscriptions. Preserves active Pro via cache/signed proof during Firestore 429s.
  */
-export async function getUserSubscriptionStatus(authed: AuthedUser): Promise<SubscriptionState> {
-  const profile = await fetchUserProfileDoc(authed);
+export async function getUserSubscriptionStatus(
+  authed: AuthedUser,
+  fallbackProofHeader?: string | null,
+): Promise<SubscriptionState> {
   const now = Date.now();
-  const proofToken = profile?.subscription_proof || profile?.subscriptionProof || null;
-  const verified = verifySubscriptionProof(proofToken, authed.id);
+  const profileRes = await fetchUserProfileDocWithStatus(authed);
+
+  if (profileRes.status === "transient_error") {
+    const cached = TIER_CACHE.get(authed.id);
+    if (cached && cached.isPro && cached.expiresAtMs > now) {
+      const startedMs = cached.startedAtMs || cached.expiresAtMs - PRO_DURATION_MS;
+      const txnId = cached.txnId || "pro";
+      const proof =
+        cached.proof ||
+        signSubscriptionProof({
+          uid: authed.id,
+          plan: "pro",
+          txnId,
+          startedAt: startedMs,
+          expiresAt: cached.expiresAtMs,
+        });
+      return buildSubscriptionState({
+        isPro: true,
+        startedAt: new Date(startedMs).toISOString(),
+        expiresAt: new Date(cached.expiresAtMs).toISOString(),
+        lastKeyId: txnId,
+        proof,
+      });
+    }
+    const verifiedHeader = verifySubscriptionProof(fallbackProofHeader, authed.id);
+    if (verifiedHeader && verifiedHeader.expiresAt > now) {
+      const proof = signSubscriptionProof(verifiedHeader);
+      TIER_CACHE.set(authed.id, {
+        isPro: true,
+        expiresAtMs: verifiedHeader.expiresAt,
+        startedAtMs: verifiedHeader.startedAt,
+        txnId: verifiedHeader.txnId,
+        proof,
+        checkedAt: now,
+      });
+      return buildSubscriptionState({
+        isPro: true,
+        startedAt: new Date(verifiedHeader.startedAt).toISOString(),
+        expiresAt: new Date(verifiedHeader.expiresAt).toISOString(),
+        lastKeyId: verifiedHeader.txnId,
+        proof,
+      });
+    }
+    throw new LicenseKeyError(
+      "Облачная база временно перегружена (429). Повторная проверка выполнится автоматически.",
+      503,
+    );
+  }
+
+  const profile = profileRes.status === "ok" ? profileRes.fields : null;
+  const profileProofToken = profile?.subscription_proof || profile?.subscriptionProof || null;
+  const verifiedProfile = verifySubscriptionProof(profileProofToken, authed.id);
+  const verifiedHeader = verifySubscriptionProof(fallbackProofHeader, authed.id);
+  const verified =
+    verifiedProfile && verifiedProfile.expiresAt > now
+      ? verifiedProfile
+      : verifiedHeader && verifiedHeader.expiresAt > now
+        ? verifiedHeader
+        : verifiedProfile || verifiedHeader;
 
   if (verified && verified.expiresAt > now) {
+    const freshProof = signSubscriptionProof(verified);
+    if (!verifiedProfile || profile?.plan !== "pro") {
+      void patchUserProfileFields(authed, {
+        plan: "pro",
+        subscription_status: "active",
+        subscription_started_at: new Date(verified.startedAt).toISOString(),
+        subscription_expires_at: new Date(verified.expiresAt).toISOString(),
+        subscription_txn_id: verified.txnId,
+        subscription_pending_txn_id: null,
+        subscription_proof: freshProof,
+        updated_at: new Date().toISOString(),
+      });
+    }
     TIER_CACHE.set(authed.id, {
       isPro: true,
       expiresAtMs: verified.expiresAt,
+      startedAtMs: verified.startedAt,
+      txnId: verified.txnId,
+      proof: freshProof,
       checkedAt: now,
     });
     return buildSubscriptionState({
@@ -588,14 +873,15 @@ export async function getUserSubscriptionStatus(authed: AuthedUser): Promise<Sub
       startedAt: new Date(verified.startedAt).toISOString(),
       expiresAt: new Date(verified.expiresAt).toISOString(),
       lastKeyId: verified.txnId,
+      proof: freshProof,
     });
   }
 
   const wasExpired = Boolean(verified && verified.expiresAt <= now);
-  if (profile?.plan === "pro" && (!verified || wasExpired)) {
+  if (profile?.plan === "pro" && wasExpired) {
     await patchUserProfileFields(authed, {
       plan: "free",
-      subscription_status: wasExpired ? "expired" : "free",
+      subscription_status: "expired",
       updated_at: new Date().toISOString(),
     });
   }

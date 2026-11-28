@@ -58,7 +58,8 @@ data class FlowPlanResult(
 
 class IGseekApiClient(
     private val client: OkHttpClient,
-    private val baseUrlProvider: () -> String
+    private val baseUrlProvider: () -> String,
+    private val subProofProvider: () -> String? = { null }
 ) {
     companion object {
         private val API_KEY_REGEX = Regex(
@@ -119,6 +120,10 @@ class IGseekApiClient(
     private fun gatewayHeaders(builder: Request.Builder, session: AuthSession?): Request.Builder {
         if (session != null && !session.isGuest && session.idToken.isNotBlank()) {
             builder.header("Authorization", "Bearer ${session.idToken}")
+        }
+        val proof = subProofProvider()?.trim()
+        if (!proof.isNullOrBlank()) {
+            builder.header("X-IGseek-Sub-Proof", proof)
         }
         return builder
     }
@@ -847,19 +852,20 @@ class IGseekApiClient(
         daysLeft = obj.optInt("daysLeft", 0),
         expiresAt = obj.optString("expiresAt").takeIf { it.isNotBlank() && it != "null" },
         lastKeyId = obj.optString("lastKeyId").takeIf { it.isNotBlank() && it != "null" },
-        durationDays = obj.optInt("durationDays", 30)
+        durationDays = obj.optInt("durationDays", 30),
+        proof = obj.optString("proof").takeIf { it.isNotBlank() && it != "null" }
     )
 
-    suspend fun getSubscription(session: AuthSession): SubscriptionInfo = withContext(Dispatchers.IO) {
+    suspend fun getSubscription(session: AuthSession): SubscriptionInfo? = withContext(Dispatchers.IO) {
         if (session.isGuest || session.idToken.isBlank()) return@withContext SubscriptionInfo()
         val gateway = resolveGatewayUrl()
         val req = gatewayHeaders(Request.Builder().url("$gateway/api/subscription").get(), session).build()
         runCatching {
             nonRedirectClient.newCall(req).execute().use { res ->
-                if (!res.isSuccessful) return@use SubscriptionInfo()
+                if (!res.isSuccessful) return@use null
                 parseSubscriptionJson(JSONObject(res.body?.string().orEmpty()))
             }
-        }.getOrDefault(SubscriptionInfo())
+        }.getOrNull()
     }
 
     suspend fun redeemLicenseKey(session: AuthSession, rawKey: String): SubscriptionInfo = withContext(Dispatchers.IO) {

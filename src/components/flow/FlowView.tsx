@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from "react";
 import { useAutoResizeTextarea } from "@/hooks/useAutoResizeTextarea";
 import { useVoiceInput } from "@/hooks/useVoiceInput";
+import { getStoredSubscriptionProof } from "@/lib/subscription-client";
 import {
   Play,
   Pause,
@@ -631,11 +632,14 @@ export function FlowView({
       }
     } catch {  }
     const flowSessionId = getFlowSessionId();
+    const uid = auth.currentUser?.uid || firestoreUserId;
+    const subProof = getStoredSubscriptionProof(uid);
     return {
       "content-type": "application/json",
       "x-guest-mode": firestoreUserId && token ? "false" : "true",
       ...(flowSessionId ? { "x-flow-session": flowSessionId } : {}),
       ...(token ? { authorization: `Bearer ${token}` } : {}),
+      ...(subProof ? { "x-igseek-sub-proof": subProof } : {}),
     };
   };
 
