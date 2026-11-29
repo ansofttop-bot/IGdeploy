@@ -90,6 +90,128 @@ export const COMPENSATION_45D_KEY_HASHES: ReadonlySet<string> = new Set([
 ]);
 
 const LICENSE_KEY_REGEX = /^IGSK-[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}$/;
+const KEY_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+const SELF_VERIFYING_KEY_SECRET = (
+  process.env.LICENSE_KEY_SIGNING_SECRET ||
+  "igseek-self-verifying-license-v1-4fd03e11-fc9e-4fa2-be0f-2768555bf9ec"
+).trim();
+
+const DURATION_CODE_TO_DAYS: Record<string, number> = {
+  D1: 1,
+  D2: 2,
+  D3: 3,
+  D5: 5,
+  D7: 7,
+  W2: 14,
+  M1: 30,
+  M4: 45,
+  M9: 90,
+  Y1: 365,
+};
+
+const DAYS_TO_DURATION_CODE: Record<number, string> = {
+  1: "D1",
+  2: "D2",
+  3: "D3",
+  5: "D5",
+  7: "D7",
+  14: "W2",
+  30: "M1",
+  45: "M4",
+  90: "M9",
+  365: "Y1",
+};
+
+/**
+ * Pre-registered SHA-256 hashes mapped to their exact duration in days:
+ * - Community gift keys (2 days & 3 days)
+ * - Active 30-day Pro batch (20 keys)
+ * - Active 45-day Pro compensation batch (4 keys)
+ */
+export const CUSTOM_DURATION_KEY_HASHES: ReadonlyMap<string, number> = new Map([
+  // Community gift keys — 2 days
+  ["00fd98f7bf532d5e4bea687053a4dbb42cfd48d6d8828161cb8d6a08030e93ff", 2],
+  ["0a17af30abf837376db353a1c75c35a4341b70d61bb052baa7ae138fe09f681e", 2],
+  // Community gift keys — 3 days
+  ["d006ac5be45627e4113a7f46e721d5829a942574d8136f3f8bf54a71313714a4", 3],
+  ["e05519909583fd53dab55f11ba40843b2c51f35117cb3379e6ef9d81c44939fd", 3],
+  // Active 30-day Pro batch (20 keys)
+  ["aea933ec892c6e98ed0648879e8f5125b8d1e3de2574f8229410451e2742401f", 30],
+  ["355656fe5759948eb3d3eff5795acb1225a016b8c6b0e027cf4439d850f73ed5", 30],
+  ["6b761f40b0f94270c9a1674f14e68750bb722b16a14171f042f108ffbb8c7241", 30],
+  ["fd82cee3302a47ce7ca52be3ea02e61ed60d40cd5b72eb0c0bdbddf04427177c", 30],
+  ["dd37e6563098f75da5159ce9e1dfeaa7f1f38d9caa7a14bb154167ca76b2aa1b", 30],
+  ["b5e963967e88b1245f72f31f4c464d640dfcb0baf5b26ca49bb5d2f38e83abcc", 30],
+  ["56662e8c769449ebf610be74f3ed919147eb40123b5702d6dd72e769984edfb6", 30],
+  ["01b6375fb1df0c643e8c98e6ffe38cc65d29e91a47cd98cec1f2112679b6fc3d", 30],
+  ["0870626c7ef0c6bf66eb22c6dedf129f6115f2041debb82a9a9c331dea89a535", 30],
+  ["af7497934b6ab5eff5d2e3353fa070b320051fcd3871db06e2d7b24ebc87af6a", 30],
+  ["9d3821c66418ddd790c8452e6cc2ad5373d9f3232a51a9d9962a7e96251eaed0", 30],
+  ["565c8e3daf3c311711257483f0c1030c99066f7bce0fb471ba8bd0e5fe1aa442", 30],
+  ["a8bb6fca53bb83a0f2862b9e3caedd2d6195ff6a223edca32b61bdc724efd08f", 30],
+  ["908a3ca05b1002d98b5cd246159bc56a6173b01dd0b94935b1763021a0ef6dd7", 30],
+  ["64c0a62e5dd38eb6fce0028a67a3dcaa825f677360d0ed5ab9f3acbca7797d37", 30],
+  ["d2443818397d422fe8e5ae5fff54284eb252c934e07ba97ea8b0a218910c2fb2", 30],
+  ["b4c0793ebc449bff11c5511a4af5b2e87c57ad946c9dc2db1391741c961b8e5c", 30],
+  ["0a1b7dd02fd20fe77b85804d266d1f945260b81ad9d0157330dd7932debebdcb", 30],
+  ["06fef5af30f70e1642fe217c94eb96a8dcbfbb7ae79847d34197d9bfc7fdb7ac", 30],
+  ["a89177e988708962effc0b552fbb5067954d982c3921b89b954bf03e9aab3fa1", 30],
+  // Active 45-day Pro batch (4 keys)
+  ["3e57bea1e810b13fd1f7c2b3b2bb5ea2d1f2dca070e27cad34223230e4dbdc3f", 45],
+  ["410356e0f810e1b1f727d67f34ffba4e9e8619e5071511c5d51664a1a90104fe", 45],
+  ["31b623ef882d332f36a264ee6cd7d43367ee8bb9dd653ff17e3a2d124c712eff", 45],
+  ["7ac600c3d38d6ad25fdad02931dfa15ea685e9b9016306beea92c69d71ca7cc8", 45],
+]);
+
+function computeKeySignature6(prefix6: string): string {
+  const digest = crypto
+    .createHmac("sha256", SELF_VERIFYING_KEY_SECRET)
+    .update(prefix6, "utf8")
+    .digest();
+  let sig = "";
+  for (let i = 0; i < 6; i++) {
+    sig += KEY_ALPHABET[digest[i] % KEY_ALPHABET.length];
+  }
+  return sig;
+}
+
+/**
+ * Generates a self-verifying HMAC-signed single-use IGseek Pro license key
+ * that works immediately without rebuilding the APK or redeploying.
+ */
+export function generateSignedLicenseKey(durationDays = 30, seed?: string): string {
+  const code = DAYS_TO_DURATION_CODE[durationDays] || "M1";
+  const randBytes = seed
+    ? crypto.createHash("sha256").update(seed, "utf8").digest()
+    : crypto.randomBytes(8);
+  let serial = "";
+  for (let i = 0; i < 4; i++) {
+    serial += KEY_ALPHABET[randBytes[i] % KEY_ALPHABET.length];
+  }
+  const prefix6 = `${code}${serial}`;
+  const sig6 = computeKeySignature6(prefix6);
+  const full12 = `${prefix6}${sig6}`;
+  return `IGSK-${full12.slice(0, 4)}-${full12.slice(4, 8)}-${full12.slice(8, 12)}`;
+}
+
+/**
+ * Verifies an HMAC-signed IGseek Pro license key and extracts its encoded durationDays.
+ */
+export function verifySignedLicenseKey(normalized: string): { valid: boolean; durationDays: number } | null {
+  if (!isValidLicenseKeyFormat(normalized)) return null;
+  const body12 = normalized.slice(5).replace(/-/g, "");
+  if (body12.length !== 12) return null;
+  const code = body12.slice(0, 2);
+  const durationDays = DURATION_CODE_TO_DAYS[code];
+  if (!durationDays) return null;
+  const prefix6 = body12.slice(0, 6);
+  const providedSig = body12.slice(6, 12);
+  const expectedSig = computeKeySignature6(prefix6);
+  const a = Buffer.from(providedSig, "utf8");
+  const b = Buffer.from(expectedSig, "utf8");
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  return { valid: true, durationDays };
+}
 
 /**
  * Normalizes a user-entered license key: trims whitespace/quotes, converts to
@@ -134,22 +256,35 @@ function parseEnvHashSet(rawValue: string | undefined): Set<string> {
 export function isKnownLicenseKeyHash(
   keyHash: string,
   extraAllowedHashes?: ReadonlySet<string>,
+  normalizedKey?: string,
 ): boolean {
   const clean = String(keyHash || "").trim().toLowerCase();
   if (!/^[a-f0-9]{64}$/.test(clean)) return false;
   if (PRO_LICENSE_KEY_HASHES.has(clean)) return true;
+  if (CUSTOM_DURATION_KEY_HASHES.has(clean)) return true;
   if (extraAllowedHashes?.has(clean)) return true;
+  if (normalizedKey && verifySignedLicenseKey(normalizedKey)?.valid) return true;
   if (parseEnvHashSet(process.env.EXTRA_PRO_KEY_HASHES).has(clean)) return true;
   return parseEnvHashSet(process.env.EXTRA_PRO_45D_KEY_HASHES).has(clean);
 }
 
-export function getLicenseKeyDurationDays(keyHash: string): number {
+export function getLicenseKeyDurationDays(keyHash: string, normalizedKey?: string): number {
   const clean = String(keyHash || "").trim().toLowerCase();
+  const customDays = CUSTOM_DURATION_KEY_HASHES.get(clean);
+  if (customDays && customDays >= 1) {
+    return customDays;
+  }
   if (
     COMPENSATION_45D_KEY_HASHES.has(clean) ||
     parseEnvHashSet(process.env.EXTRA_PRO_45D_KEY_HASHES).has(clean)
   ) {
     return 45;
+  }
+  if (normalizedKey) {
+    const signed = verifySignedLicenseKey(normalizedKey);
+    if (signed?.valid && signed.durationDays >= 1) {
+      return signed.durationDays;
+    }
   }
   return 30;
 }

@@ -249,9 +249,11 @@ function resolveDurationDays(
   }
   if (startedAtIso && expiresAtIso) {
     const diffMs = Date.parse(expiresAtIso) - Date.parse(startedAtIso);
-    if (Number.isFinite(diffMs)) {
+    if (Number.isFinite(diffMs) && diffMs > 0) {
       if (diffMs > 3650 * DAY_MS) return LIFETIME_DURATION_DAYS;
       if (diffMs >= 40 * DAY_MS) return 45;
+      const exactDays = Math.round(diffMs / DAY_MS);
+      if (exactDays >= 1) return exactDays;
     }
   }
   return PRO_DURATION_DAYS;
@@ -1462,12 +1464,12 @@ export async function redeemLicenseKey(
   }
 
   const keyHash = hashLicenseKey(normalized);
-  if (!isKnownLicenseKeyHash(keyHash, options?.extraAllowedHashes)) {
+  if (!isKnownLicenseKeyHash(keyHash, options?.extraAllowedHashes, normalized)) {
     recordFailedAttempt(actorKey);
     throw new LicenseKeyError("Неверный ключ активации. Проверьте правильность ввода.", 400);
   }
 
-  const defaultDurationDays = getLicenseKeyDurationDays(keyHash);
+  const defaultDurationDays = getLicenseKeyDurationDays(keyHash, normalized);
 
   if (IN_FLIGHT_KEYS.has(keyHash)) {
     throw new LicenseKeyError("Этот ключ сейчас активируется. Подождите пару секунд.", 409);
@@ -1493,8 +1495,8 @@ export async function redeemLicenseKey(
   try {
     const verifiedFallbackProof = verifySubscriptionProof(options?.fallbackProof, authed.id);
 
-    // Path 1: Postgres is configured (reliable atomic lock & cross-device sync immune to Firestore 429)
-    if (!options?.skipFirestore && isPostgresConfigured()) {
+    // Path 1: Postgres or Supabase PostgREST is configured (reliable atomic lock & cross-device sync immune to Firestore 429)
+    if (!options?.skipFirestore && (isPostgresConfigured() || isSupabaseRestConfigured())) {
       const existingFsFetched = await fetchRedeemedKeyRecord(authed, keyHash);
       const existingFs = existingFsFetched.record;
       if (existingFs && existingFs.redeemedBy !== authed.id) {

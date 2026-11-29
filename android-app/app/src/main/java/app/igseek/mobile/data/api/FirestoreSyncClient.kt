@@ -410,8 +410,8 @@ class FirestoreSyncClient(private val client: OkHttpClient) {
         } else 0
         val derivedDurationDays = if (lifetime) {
             36500
-        } else if (startedMs > 0L && expiresMs > startedMs && (expiresMs - startedMs) >= 40L * 86_400_000L) {
-            45
+        } else if (startedMs > 0L && expiresMs > startedMs) {
+            ((expiresMs - startedMs + 43_200_000L) / 86_400_000L).toInt().coerceAtLeast(1)
         } else 30
         val hasValidProof = !proof.isNullOrBlank() && proof.contains('.')
         val hasPlanPro = plan.equals("pro", ignoreCase = true) &&
