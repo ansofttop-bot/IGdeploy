@@ -71,6 +71,7 @@ android {
         manifestPlaceholders["firebaseAuthScheme"] = firebaseAuthScheme
 
         buildConfigField("String", "DEFAULT_API_BASE_URL", "\"$defaultApiBaseUrl\"")
+        buildConfigField("String", "API_BASE_URL", "\"$defaultApiBaseUrl\"")
         buildConfigField("String", "DEFAULT_AUTH_BRIDGE_URL", "\"$defaultAuthBridgeUrl\"")
         buildConfigField("String", "FIREBASE_WEB_API_KEY", "\"$firebaseWebApiKey\"")
         buildConfigField("String", "FIREBASE_PROJECT_ID", "\"$firebaseProjectId\"")

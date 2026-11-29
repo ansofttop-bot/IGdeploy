@@ -48,7 +48,7 @@ class FirestoreSyncClient(private val client: OkHttpClient) {
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
     private val projectId: String = BuildConfig.FIREBASE_PROJECT_ID.trim()
     private val databaseId: String = BuildConfig.FIREBASE_DATABASE_ID.trim().ifBlank { "(default)" }
-    private val apiBaseUrl: String = BuildConfig.API_BASE_URL.trim().trimEnd('/')
+    private val apiBaseUrl: String = BuildConfig.DEFAULT_API_BASE_URL.trim().trimEnd('/').ifBlank { "https://i-gdeploy-luan.vercel.app" }
 
     companion object {
         @Volatile
