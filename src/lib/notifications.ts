@@ -83,24 +83,35 @@ function sourceTagLabel(source: PushNotificationSource): string {
   }
 }
 
+const deliveredIds = new Set<string>();
+
 async function deliverBrowserPush(payload: PushNotificationPayload): Promise<boolean> {
+  if (payload.id && deliveredIds.has(payload.id)) {
+    return true;
+  }
+  if (payload.id) {
+    deliveredIds.add(payload.id);
+  }
   const tag = `igseek-${payload.source}-${payload.id}`;
   const title = payload.title || sourceTagLabel(payload.source);
   const body = payload.body || "";
 
-  // Always show a clean in-app toast when the tab is visible
-  if (typeof document !== "undefined" && document.visibilityState === "visible") {
+  // Always show a clean in-app toast (and queue it on next focus if tab was hidden)
+  if (typeof document !== "undefined") {
     toast(title, {
       description: body,
-      duration: 6000,
+      duration: 8000,
     });
   }
 
   if (!isPushNotificationsEnabled() || !isPushNotificationSupported()) {
-    return false;
+    return true;
+  }
+  if (Notification.permission === "default") {
+    await requestPushNotificationPermission().catch(() => "default");
   }
   if (Notification.permission !== "granted") {
-    return false;
+    return true;
   }
 
   try {
@@ -166,6 +177,9 @@ function removeScheduledById(id: string): void {
 export async function triggerOrSchedulePushNotification(
   payload: PushNotificationPayload,
 ): Promise<{ delivered: boolean; scheduledForMs: number | null }> {
+  if (isPushNotificationSupported() && Notification.permission === "default") {
+    void requestPushNotificationPermission();
+  }
   const now = Date.now();
   let fireAtMs = now;
 
@@ -215,6 +229,11 @@ export function restoreScheduledPushNotifications(): void {
     if (delayMs <= 1000) {
       // Fire missed notifications that are less than 12 hours old
       if (now - item.fireAtMs < 12 * 3600_000) {
+        const prevTimer = activeTimers.get(item.payload.id);
+        if (prevTimer) {
+          clearTimeout(prevTimer);
+          activeTimers.delete(item.payload.id);
+        }
         void deliverBrowserPush(item.payload);
       }
       continue;
@@ -351,15 +370,26 @@ export function startPushNotificationEngine(): () => void {
   };
 
   const intervalId = window.setInterval(runPoll, 3 * 60_000);
+  const scheduledTickId = window.setInterval(() => {
+    restoreScheduledPushNotifications();
+  }, 5_000);
+  const onWake = () => {
+    restoreScheduledPushNotifications();
+  };
   const onWorkspaceAuth = () => {
     seeded = false;
     runPoll();
   };
   window.addEventListener("igseek:workspace-auth-changed", onWorkspaceAuth);
+  window.addEventListener("focus", onWake);
+  document.addEventListener("visibilitychange", onWake);
   runPoll();
 
   return () => {
     window.clearInterval(intervalId);
+    window.clearInterval(scheduledTickId);
     window.removeEventListener("igseek:workspace-auth-changed", onWorkspaceAuth);
+    window.removeEventListener("focus", onWake);
+    document.removeEventListener("visibilitychange", onWake);
   };
 }

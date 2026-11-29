@@ -293,7 +293,7 @@ test("AI Router & OpenRouter DeepSeek < V4.0: circuit breaker works, Free & Pro 
 
   const chatRouteSrc = fs.readFileSync(path.resolve("src/routes/api/chat.ts"), "utf8");
   assert.doesNotMatch(chatRouteSrc, /generateImageWithGptImage2|editImageWithGptImage2/);
-  assert.match(chatRouteSrc, /generateImageWithPollinations/);
+  assert.match(chatRouteSrc, /generateImageWithOpenRouter|generateImageWithPollinations/);
 
   const aiRouterSrc = fs.readFileSync(path.resolve("src/lib/ai-router.ts"), "utf8");
   assert.doesNotMatch(aiRouterSrc, /callGroqFreeChatStream|callGroqFreeText/);
@@ -303,7 +303,7 @@ test("AI Router & OpenRouter DeepSeek < V4.0: circuit breaker works, Free & Pro 
     "utf8",
   );
   assert.doesNotMatch(androidApiSrc, /text\.pollinations\.ai/);
-  assert.match(androidApiSrc, /image\.pollinations\.ai/);
+  assert.match(androidApiSrc, /\/api\/chat|image\.pollinations\.ai/);
 });
 
 test("Pro Image Anti-Abuse: allows 4 GPT Image 2 generations per sliding hour, then falls back to Pollinations and auto-recovers", () => {

@@ -6,3 +6,5 @@ export { handleLegalRequest } from "./routes/api/legal";
 export { handleTranscribePost } from "./routes/api/transcribe";
 export { handleGitHubAuth } from "./routes/api/auth-github";
 export { handleSubscriptionRequest } from "./routes/api/subscription";
+export { handleSyncRequest } from "./routes/api/sync";
+

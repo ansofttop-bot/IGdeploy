@@ -9,6 +9,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
@@ -16,6 +18,7 @@ import app.igseek.mobile.MainActivity
 import app.igseek.mobile.R
 import app.igseek.mobile.data.models.PushNotificationEvent
 import java.time.Instant
+import java.util.Collections
 
 object IGseekNotificationManager {
 
@@ -26,6 +29,9 @@ object IGseekNotificationManager {
     const val EXTRA_BODY = "igseek_notif_body"
     const val EXTRA_SOURCE = "igseek_notif_source"
     const val EXTRA_NOTIF_ID = "igseek_notif_id"
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val deliveredIds: MutableSet<Int> = Collections.synchronizedSet(HashSet())
 
     fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -78,13 +84,14 @@ object IGseekNotificationManager {
             }
         }
 
+        val notifId = event.id.ifBlank { "${event.title}:${event.body}:$fireAtMs" }.hashCode()
         return if (fireAtMs - now <= 1500L) {
             showNotification(
                 context = context,
                 title = event.title,
                 body = event.body,
                 source = event.source,
-                notificationId = event.id.hashCode()
+                notificationId = notifId
             )
         } else {
             scheduleNotification(
@@ -92,7 +99,7 @@ object IGseekNotificationManager {
                 title = event.title,
                 body = event.body,
                 source = event.source,
-                notificationId = event.id.hashCode(),
+                notificationId = notifId,
                 triggerAtMs = fireAtMs
             )
         }
@@ -105,6 +112,9 @@ object IGseekNotificationManager {
         source: String = "general",
         notificationId: Int = (System.currentTimeMillis() and 0x7FFFFFFF).toInt()
     ): Boolean {
+        if (!deliveredIds.add(notificationId)) {
+            return true
+        }
         ensureChannels(context)
         if (!hasNotificationPermission(context)) return false
 
@@ -155,27 +165,53 @@ object IGseekNotificationManager {
         triggerAtMs: Long
     ): Boolean {
         ensureChannels(context)
-        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return false
-        val intent = Intent(context, NotificationAlarmReceiver::class.java).apply {
+        val appContext = context.applicationContext
+        val delayMs = (triggerAtMs - System.currentTimeMillis()).coerceAtLeast(1000L)
+
+        // In-process exact timer so notifications fire on the dot while app process is alive
+        if (delayMs <= 6 * 3600_000L) {
+            mainHandler.postDelayed({
+                showNotification(
+                    context = appContext,
+                    title = title,
+                    body = body,
+                    source = source,
+                    notificationId = notificationId
+                )
+            }, delayMs)
+        }
+
+        val alarmManager = appContext.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return true
+        val intent = Intent(appContext, NotificationAlarmReceiver::class.java).apply {
             putExtra(EXTRA_TITLE, title)
             putExtra(EXTRA_BODY, body)
             putExtra(EXTRA_SOURCE, source)
             putExtra(EXTRA_NOTIF_ID, notificationId)
         }
         val pendingIntent = PendingIntent.getBroadcast(
-            context,
+            appContext,
             notificationId,
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
         return runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMs, pendingIntent)
-            } else {
-                alarmManager.set(AlarmManager.RTC_WAKEUP, triggerAtMs, pendingIntent)
+            val canExact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || alarmManager.canScheduleExactAlarms()
+            when {
+                canExact && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M -> {
+                    alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMs, pendingIntent)
+                }
+                canExact -> {
+                    alarmManager.setExact(AlarmManager.RTC_WAKEUP, triggerAtMs, pendingIntent)
+                }
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.M -> {
+                    alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMs, pendingIntent)
+                }
+                else -> {
+                    alarmManager.set(AlarmManager.RTC_WAKEUP, triggerAtMs, pendingIntent)
+                }
             }
             true
-        }.getOrDefault(false)
+        }.getOrDefault(true)
     }
 }

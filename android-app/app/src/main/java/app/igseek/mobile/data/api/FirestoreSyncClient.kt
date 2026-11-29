@@ -48,12 +48,26 @@ class FirestoreSyncClient(private val client: OkHttpClient) {
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
     private val projectId: String = BuildConfig.FIREBASE_PROJECT_ID.trim()
     private val databaseId: String = BuildConfig.FIREBASE_DATABASE_ID.trim().ifBlank { "(default)" }
+    private val apiBaseUrl: String = BuildConfig.API_BASE_URL.trim().trimEnd('/')
+
+    companion object {
+        @Volatile
+        private var firestoreQuotaCooldownUntilMs: Long = 0L
+        private const val QUOTA_COOLDOWN_MS: Long = 5L * 60_000L
+
+        fun isQuotaCircuitOpen(): Boolean = System.currentTimeMillis() < firestoreQuotaCooldownUntilMs
+        fun tripQuotaCircuit() {
+            firestoreQuotaCooldownUntilMs = System.currentTimeMillis() + QUOTA_COOLDOWN_MS
+        }
+    }
 
     val isConfigured: Boolean
-        get() = projectId.isNotBlank()
+        get() = projectId.isNotBlank() || apiBaseUrl.isNotBlank()
 
     private fun docsBaseUrl(): String =
         "https://firestore.googleapis.com/v1/projects/$projectId/databases/$databaseId/documents"
+
+    private fun syncApiUrl(): String = "$apiBaseUrl/api/sync"
 
     private fun canSync(session: AuthSession?): Boolean {
         return isConfigured && session != null && session.isCloudSynced && session.uid.isNotBlank()
@@ -102,14 +116,167 @@ class FirestoreSyncClient(private val client: OkHttpClient) {
 
     private fun extractDocId(docName: String): String = docName.substringAfterLast('/')
 
+    private fun firestoreFieldsToPlainJson(fields: JSONObject): JSONObject {
+        val out = JSONObject()
+        val keys = fields.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            val v = fields.optJSONObject(k) ?: continue
+            when {
+                v.has("stringValue") -> out.put(k, v.optString("stringValue"))
+                v.has("booleanValue") -> out.put(k, v.optBoolean("booleanValue"))
+                v.has("integerValue") -> out.put(k, v.optString("integerValue").toLongOrNull() ?: 0L)
+                v.has("doubleValue") -> out.put(k, v.optDouble("doubleValue", 0.0))
+                v.has("nullValue") -> out.put(k, JSONObject.NULL)
+                v.has("mapValue") -> {
+                    val subFields = v.optJSONObject("mapValue")?.optJSONObject("fields")
+                    if (subFields != null) out.put(k, firestoreFieldsToPlainJson(subFields))
+                }
+                v.has("arrayValue") -> {
+                    val values = v.optJSONObject("arrayValue")?.optJSONArray("values") ?: JSONArray()
+                    val arr = JSONArray()
+                    for (i in 0 until values.length()) {
+                        val elem = values.optJSONObject(i) ?: continue
+                        val elemMap = elem.optJSONObject("mapValue")?.optJSONObject("fields")
+                        if (elemMap != null) {
+                            arr.put(firestoreFieldsToPlainJson(elemMap))
+                        } else if (elem.has("stringValue")) {
+                            arr.put(elem.optString("stringValue"))
+                        }
+                    }
+                    out.put(k, arr)
+                }
+            }
+        }
+        return out
+    }
+
+    private fun plainJsonToFirestoreFields(plain: JSONObject): JSONObject {
+        val out = JSONObject()
+        val keys = plain.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            if (plain.isNull(k)) {
+                out.put(k, nullVal())
+                continue
+            }
+            val raw = plain.opt(k)
+            when (raw) {
+                is String -> out.put(k, strVal(raw))
+                is Boolean -> out.put(k, boolVal(raw))
+                is Int -> out.put(k, intVal(raw.toLong()))
+                is Long -> out.put(k, intVal(raw))
+                is Double -> out.put(k, JSONObject().put("doubleValue", raw))
+                is JSONObject -> out.put(k, JSONObject().put("mapValue", JSONObject().put("fields", plainJsonToFirestoreFields(raw))))
+                is JSONArray -> {
+                    val values = JSONArray()
+                    for (i in 0 until raw.length()) {
+                        val item = raw.opt(i)
+                        if (item is JSONObject) {
+                            values.put(JSONObject().put("mapValue", JSONObject().put("fields", plainJsonToFirestoreFields(item))))
+                        } else if (item is String) {
+                            values.put(strVal(item))
+                        }
+                    }
+                    out.put(k, JSONObject().put("arrayValue", JSONObject().put("values", values)))
+                }
+            }
+        }
+        return out
+    }
+
+    private fun fetchServerSyncCollection(
+        session: AuthSession,
+        collectionId: String
+    ): List<Pair<String, JSONObject>> {
+        if (apiBaseUrl.isBlank()) return emptyList()
+        val req = Request.Builder()
+            .url("${syncApiUrl()}?collection=$collectionId")
+            .header("Authorization", "Bearer ${session.idToken}")
+            .get()
+            .build()
+        return runCatching {
+            client.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) return@use emptyList()
+                val obj = JSONObject(res.body?.string().orEmpty())
+                val docs = obj.optJSONArray("docs") ?: return@use emptyList()
+                val list = mutableListOf<Pair<String, JSONObject>>()
+                for (i in 0 until docs.length()) {
+                    val docObj = docs.optJSONObject(i) ?: continue
+                    val id = docObj.optString("id").takeIf { it.isNotBlank() } ?: continue
+                    list.add(id to plainJsonToFirestoreFields(docObj))
+                }
+                list
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun upsertServerSyncDocument(
+        session: AuthSession,
+        collectionId: String,
+        docId: String,
+        fields: JSONObject
+    ): Boolean {
+        if (apiBaseUrl.isBlank()) return false
+        val safeId = sanitizeDocId(docId)
+        val plain = firestoreFieldsToPlainJson(fields).put("id", safeId)
+        val chatId = plain.optString("chat_id").ifBlank { plain.optString("chatId") }
+        val payload = JSONObject().apply {
+            put("action", "upsert")
+            put("collection", collectionId)
+            put("docId", safeId)
+            if (chatId.isNotBlank()) put("chatId", chatId)
+            put("data", plain)
+        }
+        val req = Request.Builder()
+            .url(syncApiUrl())
+            .header("Authorization", "Bearer ${session.idToken}")
+            .post(payload.toString().toRequestBody(jsonMedia))
+            .build()
+        return runCatching {
+            client.newCall(req).execute().use { it.isSuccessful }
+        }.getOrDefault(false)
+    }
+
+    private fun deleteServerSyncDocument(
+        session: AuthSession,
+        collectionId: String,
+        docId: String
+    ): Boolean {
+        if (apiBaseUrl.isBlank()) return false
+        val safeId = sanitizeDocId(docId)
+        val payload = JSONObject().apply {
+            put("action", "delete")
+            put("collection", collectionId)
+            put("docId", safeId)
+        }
+        val req = Request.Builder()
+            .url(syncApiUrl())
+            .header("Authorization", "Bearer ${session.idToken}")
+            .post(payload.toString().toRequestBody(jsonMedia))
+            .build()
+        return runCatching {
+            client.newCall(req).execute().use { it.isSuccessful }
+        }.getOrDefault(false)
+    }
+
     private fun runUserCollectionQuery(
         session: AuthSession,
         collectionId: String,
         limit: Int = 100
     ): List<Pair<String, JSONObject>> {
         val results = LinkedHashMap<String, JSONObject>()
+
+        // Always merge documents from /api/sync backup first
+        for ((id, fields) in fetchServerSyncCollection(session, collectionId)) {
+            results[id] = fields
+        }
+
+        if (isQuotaCircuitOpen() || projectId.isBlank()) {
+            return results.entries.map { it.key to it.value }
+        }
+
         var anySucceeded = false
-        var lastError: Throwable? = null
         for (ownerField in listOf("user_id", "userId")) {
             val queryBody = JSONObject().put(
                 "structuredQuery",
@@ -139,8 +306,10 @@ class FirestoreSyncClient(private val client: OkHttpClient) {
                 client.newCall(req).execute().use { res ->
                     val raw = res.body?.string().orEmpty()
                     if (!res.isSuccessful) {
-                        lastError = IllegalStateException("IGseek cloud sync error (${res.code})")
-                        if (res.code == 429) rateLimited = true
+                        if (res.code == 429) {
+                            rateLimited = true
+                            tripQuotaCircuit()
+                        }
                         return@use
                     }
                     anySucceeded = true
@@ -155,17 +324,13 @@ class FirestoreSyncClient(private val client: OkHttpClient) {
                         }
                     }
                 }
-            }.onFailure { lastError = it }
-            if (rateLimited) {
-                throw lastError!!
             }
-            // Skip duplicate legacy userId query whenever primary user_id query found docs
+            if (rateLimited) {
+                break
+            }
             if (ownerField == "user_id" && anySucceeded && results.isNotEmpty()) {
                 break
             }
-        }
-        if (!anySucceeded && lastError != null) {
-            throw lastError!!
         }
         return results.entries.map { it.key to it.value }
     }
@@ -176,6 +341,10 @@ class FirestoreSyncClient(private val client: OkHttpClient) {
         docId: String,
         fields: JSONObject
     ): Boolean {
+        val syncedToServer = upsertServerSyncDocument(session, collectionId, docId, fields)
+        if (isQuotaCircuitOpen() || projectId.isBlank()) {
+            return syncedToServer
+        }
         val safeId = sanitizeDocId(docId)
         val body = JSONObject().put("fields", fields)
         val req = Request.Builder()
@@ -183,9 +352,13 @@ class FirestoreSyncClient(private val client: OkHttpClient) {
             .header("Authorization", "Bearer ${session.idToken}")
             .patch(body.toString().toRequestBody(jsonMedia))
             .build()
-        return runCatching {
-            client.newCall(req).execute().use { it.isSuccessful }
+        val firestoreOk = runCatching {
+            client.newCall(req).execute().use { res ->
+                if (res.code == 429) tripQuotaCircuit()
+                res.isSuccessful
+            }
         }.getOrDefault(false)
+        return firestoreOk || syncedToServer
     }
 
     private fun deleteDocument(
@@ -193,15 +366,23 @@ class FirestoreSyncClient(private val client: OkHttpClient) {
         collectionId: String,
         docId: String
     ): Boolean {
+        val deletedOnServer = deleteServerSyncDocument(session, collectionId, docId)
+        if (isQuotaCircuitOpen() || projectId.isBlank()) {
+            return deletedOnServer
+        }
         val safeId = sanitizeDocId(docId)
         val req = Request.Builder()
             .url("${docsBaseUrl()}/$collectionId/$safeId")
             .header("Authorization", "Bearer ${session.idToken}")
             .delete()
             .build()
-        return runCatching {
-            client.newCall(req).execute().use { it.isSuccessful || it.code == 404 }
+        val firestoreOk = runCatching {
+            client.newCall(req).execute().use { res ->
+                if (res.code == 429) tripQuotaCircuit()
+                res.isSuccessful || res.code == 404
+            }
         }.getOrDefault(false)
+        return firestoreOk || deletedOnServer
     }
 
     // ==================== PROFILE & SUBSCRIPTION ====================
@@ -257,9 +438,26 @@ class FirestoreSyncClient(private val client: OkHttpClient) {
         )
     }
 
+    private fun fetchProfileFromServerSync(session: AuthSession): RemoteProfileData? {
+        val safeUid = sanitizeDocId(session.uid)
+        val docs = fetchServerSyncCollection(session, "profiles")
+        val match = docs.firstOrNull { it.first == safeUid } ?: docs.firstOrNull()
+        return match?.second?.let { parseProfileDocument(it) }
+    }
+
     suspend fun fetchProfileResult(session: AuthSession): ProfileFetchResult = withContext(Dispatchers.IO) {
         if (!canSync(session)) return@withContext ProfileFetchResult(ProfileSyncStatus.ERROR)
         val safeUid = sanitizeDocId(session.uid)
+
+        if (isQuotaCircuitOpen() || projectId.isBlank()) {
+            val serverProfile = fetchProfileFromServerSync(session)
+            return@withContext if (serverProfile != null) {
+                ProfileFetchResult(ProfileSyncStatus.OK, serverProfile, httpCode = 200)
+            } else {
+                ProfileFetchResult(ProfileSyncStatus.NOT_FOUND, httpCode = 200)
+            }
+        }
+
         val req = Request.Builder()
             .url("${docsBaseUrl()}/profiles/$safeUid")
             .header("Authorization", "Bearer ${session.idToken}")
@@ -269,12 +467,27 @@ class FirestoreSyncClient(private val client: OkHttpClient) {
             client.newCall(req).execute().use { res ->
                 val raw = res.body?.string().orEmpty()
                 if (res.code == 404) {
-                    return@use ProfileFetchResult(ProfileSyncStatus.NOT_FOUND, httpCode = 404)
+                    val serverProfile = fetchProfileFromServerSync(session)
+                    return@use if (serverProfile != null) {
+                        ProfileFetchResult(ProfileSyncStatus.OK, serverProfile, httpCode = 200)
+                    } else {
+                        ProfileFetchResult(ProfileSyncStatus.NOT_FOUND, httpCode = 404)
+                    }
                 }
                 if (res.code == 429) {
-                    return@use ProfileFetchResult(ProfileSyncStatus.RATE_LIMITED, httpCode = 429)
+                    tripQuotaCircuit()
+                    val serverProfile = fetchProfileFromServerSync(session)
+                    return@use if (serverProfile != null) {
+                        ProfileFetchResult(ProfileSyncStatus.OK, serverProfile, httpCode = 200)
+                    } else {
+                        ProfileFetchResult(ProfileSyncStatus.NOT_FOUND, httpCode = 200)
+                    }
                 }
                 if (!res.isSuccessful) {
+                    val serverProfile = fetchProfileFromServerSync(session)
+                    if (serverProfile != null) {
+                        return@use ProfileFetchResult(ProfileSyncStatus.OK, serverProfile, httpCode = 200)
+                    }
                     return@use ProfileFetchResult(ProfileSyncStatus.ERROR, httpCode = res.code)
                 }
                 val obj = JSONObject(raw)
@@ -283,7 +496,12 @@ class FirestoreSyncClient(private val client: OkHttpClient) {
                 ProfileFetchResult(ProfileSyncStatus.OK, parseProfileDocument(fields), httpCode = res.code)
             }
         }.getOrElse {
-            ProfileFetchResult(ProfileSyncStatus.ERROR)
+            val serverProfile = fetchProfileFromServerSync(session)
+            if (serverProfile != null) {
+                ProfileFetchResult(ProfileSyncStatus.OK, serverProfile, httpCode = 200)
+            } else {
+                ProfileFetchResult(ProfileSyncStatus.ERROR)
+            }
         }
     }
 
@@ -292,11 +510,8 @@ class FirestoreSyncClient(private val client: OkHttpClient) {
         when (result.status) {
             ProfileSyncStatus.OK -> result.profile
             ProfileSyncStatus.NOT_FOUND -> null
-            ProfileSyncStatus.RATE_LIMITED -> throw IllegalStateException("IGseek cloud profile sync error (429)")
-            ProfileSyncStatus.ERROR -> {
-                val codeLabel = if (result.httpCode > 0) " (${result.httpCode})" else ""
-                throw IllegalStateException("IGseek cloud profile sync error$codeLabel")
-            }
+            ProfileSyncStatus.RATE_LIMITED -> fetchProfileFromServerSync(session)
+            ProfileSyncStatus.ERROR -> null
         }
     }
 
@@ -310,11 +525,8 @@ class FirestoreSyncClient(private val client: OkHttpClient) {
         val existingRes = fetchProfileResult(session)
         when (existingRes.status) {
             ProfileSyncStatus.OK -> return@withContext existingRes.profile
-            ProfileSyncStatus.RATE_LIMITED -> throw IllegalStateException("IGseek cloud profile sync error (429)")
-            ProfileSyncStatus.ERROR -> {
-                val codeLabel = if (existingRes.httpCode > 0) " (${existingRes.httpCode})" else ""
-                throw IllegalStateException("IGseek cloud profile sync error$codeLabel")
-            }
+            ProfileSyncStatus.RATE_LIMITED -> return@withContext existingRes.profile
+            ProfileSyncStatus.ERROR -> return@withContext existingRes.profile
             ProfileSyncStatus.NOT_FOUND -> Unit
         }
 
@@ -342,17 +554,20 @@ class FirestoreSyncClient(private val client: OkHttpClient) {
             put("updated_at", strVal(now))
             put("updatedAt", strVal(now))
         }
-        val maskParams = listOf(
-            "id", "email", "display_name", "displayName", "theme", "accent", "lang",
-            "model", "agent", "plan", "pro_lifetime", "proLifetime", "defaults_v2_migrated",
-            "created_at", "createdAt", "updated_at", "updatedAt"
-        ).joinToString("&") { "updateMask.fieldPaths=$it" }
-        val req = Request.Builder()
-            .url("${docsBaseUrl()}/profiles/$safeUid?$maskParams")
-            .header("Authorization", "Bearer ${session.idToken}")
-            .patch(JSONObject().put("fields", fields).toString().toRequestBody(jsonMedia))
-            .build()
-        runCatching { client.newCall(req).execute().close() }
+        upsertServerSyncDocument(session, "profiles", safeUid, fields)
+        if (!isQuotaCircuitOpen() && projectId.isNotBlank()) {
+            val maskParams = listOf(
+                "id", "email", "display_name", "displayName", "theme", "accent", "lang",
+                "model", "agent", "plan", "pro_lifetime", "proLifetime", "defaults_v2_migrated",
+                "created_at", "createdAt", "updated_at", "updatedAt"
+            ).joinToString("&") { "updateMask.fieldPaths=$it" }
+            val req = Request.Builder()
+                .url("${docsBaseUrl()}/profiles/$safeUid?$maskParams")
+                .header("Authorization", "Bearer ${session.idToken}")
+                .patch(JSONObject().put("fields", fields).toString().toRequestBody(jsonMedia))
+                .build()
+            runCatching { client.newCall(req).execute().close() }
+        }
         null
     }
 
@@ -379,15 +594,22 @@ class FirestoreSyncClient(private val client: OkHttpClient) {
             put("updated_at", strVal(now))
             put("updatedAt", strVal(now))
         }
-        val maskParams = listOf(
-            "id", "email", "display_name", "displayName", "theme", "accent", "lang", "updated_at", "updatedAt"
-        ).joinToString("&") { "updateMask.fieldPaths=$it" }
-        val req = Request.Builder()
-            .url("${docsBaseUrl()}/profiles/$safeUid?$maskParams")
-            .header("Authorization", "Bearer ${session.idToken}")
-            .patch(JSONObject().put("fields", fields).toString().toRequestBody(jsonMedia))
-            .build()
-        runCatching { client.newCall(req).execute().close() }
+        upsertServerSyncDocument(session, "profiles", safeUid, fields)
+        if (!isQuotaCircuitOpen() && projectId.isNotBlank()) {
+            val maskParams = listOf(
+                "id", "email", "display_name", "displayName", "theme", "accent", "lang", "updated_at", "updatedAt"
+            ).joinToString("&") { "updateMask.fieldPaths=$it" }
+            val req = Request.Builder()
+                .url("${docsBaseUrl()}/profiles/$safeUid?$maskParams")
+                .header("Authorization", "Bearer ${session.idToken}")
+                .patch(JSONObject().put("fields", fields).toString().toRequestBody(jsonMedia))
+                .build()
+            runCatching {
+                client.newCall(req).execute().use { res ->
+                    if (res.code == 429) tripQuotaCircuit()
+                }
+            }
+        }
     }
 
     suspend fun patchProfileSubscription(
@@ -406,6 +628,10 @@ class FirestoreSyncClient(private val client: OkHttpClient) {
             put("subscription_proof", strVal(sub.proof))
             put("updated_at", strVal(now))
         }
+        val syncedToServer = upsertServerSyncDocument(session, "profiles", safeUid, fields)
+        if (isQuotaCircuitOpen() || projectId.isBlank()) {
+            return@withContext syncedToServer
+        }
         val maskKeys = mutableListOf(
             "plan", "subscription_status", "subscription_pending_txn_id", "subscription_proof", "updated_at"
         )
@@ -417,9 +643,13 @@ class FirestoreSyncClient(private val client: OkHttpClient) {
             .header("Authorization", "Bearer ${session.idToken}")
             .patch(JSONObject().put("fields", fields).toString().toRequestBody(jsonMedia))
             .build()
-        runCatching {
-            client.newCall(req).execute().use { it.isSuccessful }
+        val firestoreOk = runCatching {
+            client.newCall(req).execute().use { res ->
+                if (res.code == 429) tripQuotaCircuit()
+                res.isSuccessful
+            }
         }.getOrDefault(false)
+        firestoreOk || syncedToServer
     }
 
     // ==================== PROJECTS ====================

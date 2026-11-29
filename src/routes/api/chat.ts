@@ -1439,16 +1439,17 @@ ${memories
                   ...(hasFileTranslatorContext && (mentionsFileOrLibrary || Boolean(parsed.userAttachments?.length))
                     ? [FILE_TRANSLATOR_TOOL]
                     : []),
-                  ...(wantsArtifact ? [ARTIFACT_TOOL] : []),
+                  ARTIFACT_TOOL,
                   ...(wantsImageGen ? [IMAGE_TOOL] : []),
                   ...(wantsImageEdit || (hasEditableImageContext && wantsImageGen) ? [EDIT_IMAGE_TOOL] : []),
                   ...(wantsWebImage ? [WEB_IMAGE_TOOL] : []),
-                  ...(wantsCalendar ? [CALENDAR_TOOL] : []),
-                  ...(wantsTasks ? [TASKS_TOOL] : []),
-                  ...(wantsGmail ? [GMAIL_TOOL] : []),
-                  ...(wantsNotification || wantsCalendar || wantsTasks || wantsGmail ? [PUSH_NOTIFICATION_TOOL] : []),
-                  ...(wantsLibrary ? [SEARCH_AND_READ_LIBRARY_TOOL] : []),
-                  ...(wantsMemory ? [MANAGE_MEMORY_TOOL, MEMORY_TOOL] : wantsGmail ? [MEMORY_TOOL] : []),
+                  CALENDAR_TOOL,
+                  TASKS_TOOL,
+                  GMAIL_TOOL,
+                  PUSH_NOTIFICATION_TOOL,
+                  SEARCH_AND_READ_LIBRARY_TOOL,
+                  MANAGE_MEMORY_TOOL,
+                  MEMORY_TOOL,
                   ...(wantsRefusalCheck ? [REFUSAL_TOOL] : []),
                   ...(wantsTabTransition ? [TAB_TRANSITION_TOOL] : []),
                   ...(effectiveWebSearch ? [WEB_SEARCH_TOOL] : []),
@@ -2180,9 +2181,6 @@ Use this exact clock for ALL scheduled push notifications (send_push_notificatio
                     lastErr = freeErr;
                     const errText = freeErr instanceof Error ? freeErr.message : String(freeErr);
                     console.warn("[chat] Free tier DeepSeek attempt failed:", errText);
-                    if (/(429|401|402|403|API_KEY|OPENROUTER_API_KEY|GROQ_API_KEY|rate limit|quota|лимит|баланс|timeout|таймаут|aborted)/i.test(errText)) {
-                      break;
-                    }
                   }
                 }
                 throw lastErr instanceof Error ? lastErr : new Error("IGseek AI is temporarily unavailable. Please try again.");
@@ -2284,6 +2282,7 @@ Use this exact clock for ALL scheduled push notifications (send_push_notificatio
 
             let finalAssistantText = "";
             let memoryMutatedInTool = false;
+            let notificationDispatchedInTool = false;
             let lastTranslatedFileText: string | null = null;
             let lastGeneratedImageDataUrl: string | null =
               parsed.previousGeneratedImage?.dataUrl?.startsWith("data:image/")
@@ -2584,6 +2583,7 @@ Use this exact clock for ALL scheduled push notifications (send_push_notificatio
                         createdAt: new Date().toISOString(),
                       };
                       send("notification_event", JSON.stringify(notifPayload));
+                      notificationDispatchedInTool = true;
                       followupMessages.push({
                         role: "tool",
                         tool_call_id: tc.id,
@@ -3348,6 +3348,64 @@ Use this exact clock for ALL scheduled push notifications (send_push_notificatio
                     send("delta", JSON.stringify(finalAssistantText));
                   }
                   break;
+                }
+              }
+
+              if (!notificationDispatchedInTool && wantsNotification && lastUserMessage) {
+                const rawMsg = lastUserMessage.trim();
+                let parsedDelaySec: number | undefined;
+                const numDelayMatch = rawMsg.match(
+                  /(?:через|in|after)\s+(\d+(?:[.,]\d+)?)\s*(секунд[уы]?|сек\b|минут[уы]?|мин\b|час(?:а|ов)?\b|дн(?:я|ей)\b|день|sec(?:ond)?s?\b|min(?:ute)?s?\b|hr?s?\b|hours?\b|days?\b)/i,
+                );
+                if (numDelayMatch) {
+                  const val = parseFloat(numDelayMatch[1].replace(",", "."));
+                  const unit = numDelayMatch[2].toLowerCase();
+                  if (Number.isFinite(val) && val > 0) {
+                    const mult =
+                      /^(сек|sec)/.test(unit)
+                        ? 1
+                        : /^(мин|min)/.test(unit)
+                          ? 60
+                          : /^(час|hr|hour)/.test(unit)
+                            ? 3600
+                            : 86400;
+                    parsedDelaySec = Math.max(1, Math.min(86400 * 14, Math.round(val * mult)));
+                  }
+                } else if (/через\s+(минуту|минутку)\b/i.test(rawMsg) || /\bin\s+a\s+minute\b/i.test(rawMsg)) {
+                  parsedDelaySec = 60;
+                } else if (/через\s+полчаса\b/i.test(rawMsg) || /\bin\s+half\s+an\s+hour\b/i.test(rawMsg)) {
+                  parsedDelaySec = 1800;
+                } else if (/через\s+час\b/i.test(rawMsg) || /\bin\s+an\s+hour\b/i.test(rawMsg)) {
+                  parsedDelaySec = 3600;
+                }
+
+                const isExplicitPushOrTimer =
+                  parsedDelaySec !== undefined ||
+                  /(отправ.{0,24}(пуш|push|уведомл)|пришли.{0,24}(пуш|push|уведомл)|напомни\s+мне|поставь\s+(таймер|напоминан|будильник)|send.{0,20}(push|notification)|remind\s+me)/i.test(
+                    rawMsg,
+                  );
+
+                if (isExplicitPushOrTimer) {
+                  const cleanedBody =
+                    rawMsg
+                      .replace(
+                        /^(пожалуйста[, ]*)?(отправь|пришли|сделай|создай|поставь|напомни|send|schedule|set)\s+(мне\s+)?(пуш[- ]?уведомление|пуш|push[- ]?notification|push|уведомление|напоминание|таймер)?\s*(через\s+\d+\s*[а-яa-z]+|через\s+(минуту|полчаса|час)|in\s+\d+\s*[a-z]+)?\s*(что|о том что|про то что|с текстом|saying|to|about|:)?\s*/i,
+                        "",
+                      )
+                      .trim() ||
+                    (finalAssistantText ? finalAssistantText.replace(/[#*_`~]/g, "").trim().slice(0, 180) : "") ||
+                    rawMsg.slice(0, 180);
+
+                  const autoPayload = {
+                    id: `notif_auto_${Date.now().toString(36)}`,
+                    title: parsedDelaySec ? "IGseek Напоминание" : "IGseek AI",
+                    body: cleanedBody.slice(0, 220),
+                    source: "general" as const,
+                    ...(parsedDelaySec ? { delaySeconds: parsedDelaySec } : {}),
+                    createdAt: new Date().toISOString(),
+                  };
+                  send("notification_event", JSON.stringify(autoPayload));
+                  notificationDispatchedInTool = true;
                 }
               }
 

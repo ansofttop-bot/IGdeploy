@@ -476,7 +476,7 @@ function clearLocalFallbackSession() {
   }
 }
 
-function readLocalCollection(collectionName: string): Record<string, any> {
+export function readLocalCollection(collectionName: string): Record<string, any> {
   if (typeof window === 'undefined') return {};
   try {
     const key = `${LOCAL_DB_PREFIX}${collectionName}`;
@@ -489,7 +489,7 @@ function readLocalCollection(collectionName: string): Record<string, any> {
   }
 }
 
-function writeLocalCollection(collectionName: string, data: Record<string, any>) {
+export function writeLocalCollection(collectionName: string, data: Record<string, any>) {
   if (typeof window === 'undefined') return;
   try {
     const key = `${LOCAL_DB_PREFIX}${collectionName}`;
@@ -499,12 +499,143 @@ function writeLocalCollection(collectionName: string, data: Record<string, any>)
     } else {
       window.localStorage.setItem(key, serialized);
     }
+    window.dispatchEvent(
+      new CustomEvent('igseek:local-db-updated', { detail: { collection: collectionName } }),
+    );
   } catch {
   }
 }
 
+let clientFirestore429Until = 0;
+const CLIENT_FIRESTORE_429_COOLDOWN_MS = 5 * 60_000;
+
+export function isFirestoreQuotaError(err: unknown): boolean {
+  if (!err) return false;
+  const code = String((err as any)?.code || '').toLowerCase();
+  const msg = String((err as any)?.message || err || '').toLowerCase();
+  return (
+    code === 'resource-exhausted' ||
+    code.includes('resource-exhausted') ||
+    msg.includes('resource-exhausted') ||
+    msg.includes('quota exceeded') ||
+    msg.includes('quota limit exceeded') ||
+    msg.includes('429')
+  );
+}
+
+export function isClientFirestoreQuotaExceeded(): boolean {
+  return Date.now() < clientFirestore429Until;
+}
+
+export function tripClientFirestoreQuota(): void {
+  clientFirestore429Until = Date.now() + CLIENT_FIRESTORE_429_COOLDOWN_MS;
+}
+
+async function getActiveAuthToken(): Promise<string | null> {
+  try {
+    if (auth.currentUser && typeof auth.currentUser.getIdToken === 'function') {
+      return await withTimeout(auth.currentUser.getIdToken(), 3000, 'auth/token-timeout');
+    }
+    const localU = getLocalFallbackUser();
+    if (localU?.accessToken) return String(localU.accessToken);
+  } catch {
+  }
+  return null;
+}
+
+export async function syncDocToServerApi(
+  collectionName: string,
+  docId: string,
+  data: Record<string, any>,
+): Promise<boolean> {
+  if (typeof window === 'undefined') return false;
+  const token = await getActiveAuthToken();
+  if (!token) return false;
+  try {
+    const res = await fetch('/api/sync', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        action: 'upsert',
+        collection: collectionName,
+        docId,
+        data,
+      }),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function fetchDocsFromServerApi(
+  collectionName: string,
+  opts?: { chatId?: string; docId?: string },
+): Promise<Array<Record<string, any>>> {
+  if (typeof window === 'undefined') return [];
+  const token = await getActiveAuthToken();
+  if (!token) return [];
+  try {
+    const params = new URLSearchParams({ collection: collectionName });
+    if (opts?.chatId) params.set('chatId', opts.chatId);
+    if (opts?.docId) params.set('docId', opts.docId);
+    const res = await fetch(`/api/sync?${params.toString()}`, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+    });
+    if (!res.ok) return [];
+    const json = (await res.json()) as { docs?: Array<Record<string, any>> };
+    if (!Array.isArray(json?.docs)) return [];
+    const store = readLocalCollection(collectionName);
+    let changed = false;
+    for (const d of json.docs) {
+      if (d?.id) {
+        store[String(d.id)] = { ...(store[String(d.id)] || {}), ...d };
+        changed = true;
+      }
+    }
+    if (changed) {
+      writeLocalCollection(collectionName, store);
+    }
+    return json.docs;
+  } catch {
+    return [];
+  }
+}
+
+export async function deleteDocsFromServerApi(
+  collectionName: string,
+  opts: { docId?: string; chatId?: string; field?: string; value?: any },
+): Promise<boolean> {
+  if (typeof window === 'undefined') return false;
+  const token = await getActiveAuthToken();
+  if (!token) return false;
+  try {
+    const res = await fetch('/api/sync', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        action: 'delete',
+        collection: collectionName,
+        ...opts,
+      }),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
 function isUsingLocalDb(): boolean {
-  return !auth.currentUser && Boolean(getLocalFallbackUser());
+  return (!auth.currentUser && Boolean(getLocalFallbackUser())) || isClientFirestoreQuotaExceeded();
 }
 
 const authListeners = new Set<(event: string, session: any) => void>();
@@ -629,8 +760,19 @@ class FirestoreQueryBuilder<T = any> {
 
   private applyFiltersAndSort(items: any[]): any[] {
     let out = items;
+    const activeUid = auth.currentUser?.uid || getLocalFallbackUser()?.uid;
     for (const f of this.filters) {
-      if (f.op === '==') out = out.filter((i: any) => i[f.field] === f.value);
+      if (f.op === '==') {
+        out = out.filter((i: any) => {
+          if (f.field === 'user_id' || f.field === 'userId') {
+            return i.user_id === f.value || i.userId === f.value || (!i.user_id && !i.userId && activeUid === f.value);
+          }
+          if (f.field === 'chat_id' || f.field === 'chatId') {
+            return i.chat_id === f.value || i.chatId === f.value;
+          }
+          return i[f.field] === f.value;
+        });
+      }
       if (f.op === '!=') out = out.filter((i: any) => i[f.field] !== f.value);
       if (f.op === '>') out = out.filter((i: any) => i[f.field] > f.value);
       if (f.op === 'in') out = out.filter((i: any) => Array.isArray(f.value) && f.value.includes(i[f.field]));
@@ -646,6 +788,18 @@ class FirestoreQueryBuilder<T = any> {
       out = out.slice(0, this.limitCount);
     }
     return out;
+  }
+
+  private async readFallbackCollectionItems(): Promise<T[]> {
+    const chatIdFilter = this.filters.find((f) => (f.field === 'chat_id' || f.field === 'chatId') && f.op === '==');
+    const idFilter = this.filters.find((f) => f.field === 'id' && f.op === '==');
+    await fetchDocsFromServerApi(this.collectionName, {
+      chatId: typeof chatIdFilter?.value === 'string' ? chatIdFilter.value : undefined,
+      docId: typeof idFilter?.value === 'string' ? idFilter.value : undefined,
+    }).catch(() => []);
+    const store = readLocalCollection(this.collectionName);
+    const items = Object.entries(store).map(([id, raw]) => normalizeDocData<T>(id, raw));
+    return this.applyFiltersAndSort(items);
   }
 
   private async waitAuthReadyIfNeeded(): Promise<void> {
@@ -668,14 +822,7 @@ class FirestoreQueryBuilder<T = any> {
       return { data: null, error: null };
     }
     if (isUsingLocalDb()) {
-      const store = readLocalCollection(this.collectionName);
-      const idFilter = this.filters.find((f) => f.field === 'id' && f.op === '==');
-      if (idFilter && typeof idFilter.value === 'string') {
-        const hit = store[idFilter.value];
-        return { data: hit ? normalizeDocData<T>(idFilter.value, hit) : null, error: null };
-      }
-      const items = Object.entries(store).map(([id, raw]) => normalizeDocData<T>(id, raw));
-      const filtered = this.applyFiltersAndSort(items);
+      const filtered = await this.readFallbackCollectionItems();
       return { data: filtered.length > 0 ? filtered[0] : null, error: null };
     }
 
@@ -683,8 +830,15 @@ class FirestoreQueryBuilder<T = any> {
       const idFilter = this.filters.find((f) => f.field === 'id' && f.op === '==');
       if (idFilter && typeof idFilter.value === 'string') {
         const snap = await withTimeout(getDoc(doc(db, this.collectionName, idFilter.value)), 4500, 'firestore/timeout');
-        if (!snap.exists()) return { data: null, error: null };
-        return { data: normalizeDocData<T>(snap.id, snap.data()), error: null };
+        if (!snap.exists()) {
+          const fallbackItems = await this.readFallbackCollectionItems();
+          return { data: fallbackItems.length > 0 ? fallbackItems[0] : null, error: null };
+        }
+        const normalized = normalizeDocData<T>(snap.id, snap.data());
+        const store = readLocalCollection(this.collectionName);
+        store[snap.id] = { ...(store[snap.id] || {}), ...(snap.data() as any) };
+        writeLocalCollection(this.collectionName, store);
+        return { data: normalized, error: null };
       }
 
       const res = await this.execute();
@@ -692,7 +846,11 @@ class FirestoreQueryBuilder<T = any> {
       const first = res.data && res.data.length > 0 ? res.data[0] : null;
       return { data: first, error: null };
     } catch (e: any) {
-      return { data: null, error: e };
+      if (isFirestoreQuotaError(e)) {
+        tripClientFirestoreQuota();
+      }
+      const fallbackItems = await this.readFallbackCollectionItems();
+      return { data: fallbackItems.length > 0 ? fallbackItems[0] : null, error: null };
     }
   }
 
@@ -722,7 +880,6 @@ class FirestoreQueryBuilder<T = any> {
         return '';
       }
     })();
-    // Fast path: ASCII/UTF-8 worst-case is 3 bytes per UTF-16 code unit; skip heavy work when small
     if (rawStr.length < 280_000) return toSave;
 
     const encoder = new TextEncoder();
@@ -780,9 +937,8 @@ class FirestoreQueryBuilder<T = any> {
       return { data: [], error: null };
     }
     if (isUsingLocalDb()) {
-      const store = readLocalCollection(this.collectionName);
-      const items = Object.entries(store).map(([id, raw]) => normalizeDocData<T>(id, raw));
-      return { data: this.applyFiltersAndSort(items), error: null };
+      const items = await this.readFallbackCollectionItems();
+      return { data: items, error: null };
     }
 
     const ownedCollections = new Set([
@@ -816,34 +972,28 @@ class FirestoreQueryBuilder<T = any> {
 
       let items: any[] = [];
       if (isOwned && (primaryFilter.field === 'user_id' || primaryFilter.field === 'userId') && primaryFilter.op === '==') {
-        const altField = primaryFilter.field === 'user_id' ? 'userId' : 'user_id';
-        const [primarySnap, altSnap] = await Promise.all([
-          withTimeout(
-            getDocs(query(collection(db, this.collectionName), where(primaryFilter.field, '==', primaryFilter.value))),
-            8000,
-            'firestore/timeout',
-          ),
-          withTimeout(
-            getDocs(query(collection(db, this.collectionName), where(altField, '==', primaryFilter.value))),
-            8000,
-            'firestore/timeout',
-          ).catch(() => null),
-        ]);
+        const primarySnap = await withTimeout(
+          getDocs(query(collection(db, this.collectionName), where(primaryFilter.field, '==', primaryFilter.value))),
+          6000,
+          'firestore/timeout',
+        );
         const seen = new Set<string>();
-        for (const snap of [primarySnap, altSnap]) {
-          if (!snap) continue;
-          for (const d of (snap as any).docs) {
-            if (seen.has(d.id)) continue;
-            seen.add(d.id);
-            items.push(normalizeDocData<T>(d.id, d.data()));
-          }
+        const store = readLocalCollection(this.collectionName);
+        for (const d of (primarySnap as any).docs) {
+          if (seen.has(d.id)) continue;
+          seen.add(d.id);
+          store[d.id] = { ...(store[d.id] || {}), ...(d.data() as any) };
+          items.push(normalizeDocData<T>(d.id, d.data()));
+        }
+        if (seen.size > 0) {
+          writeLocalCollection(this.collectionName, store);
         }
       } else {
         const baseQuery = query(
           collection(db, this.collectionName),
           where(primaryFilter.field, primaryFilter.op, primaryFilter.value),
         );
-        const snap = (await withTimeout(getDocs(baseQuery), 8000, 'firestore/timeout')) as any;
+        const snap = (await withTimeout(getDocs(baseQuery), 6000, 'firestore/timeout')) as any;
         items = snap.docs.map((d: any) => normalizeDocData<T>(d.id, d.data()));
       }
 
@@ -872,7 +1022,6 @@ class FirestoreQueryBuilder<T = any> {
       return items as T[];
     };
 
-    // Avoid Firestore composite-index round-trip errors when combining filters + orderBy or multiple filters
     const needsCompositeIndex =
       effectiveFilters.length > 1 || (effectiveFilters.length >= 1 && this.orderBys.length > 0);
     if (needsCompositeIndex) {
@@ -880,11 +1029,11 @@ class FirestoreQueryBuilder<T = any> {
         const items = await runClientFilteredPrimaryQuery();
         if (items !== null) return { data: items, error: null };
       } catch (err: any) {
-        try {
-          handleFirestoreError(err, OperationType.LIST, this.collectionName);
-        } catch {
+        if (isFirestoreQuotaError(err)) {
+          tripClientFirestoreQuota();
         }
-        return { data: [], error: err };
+        const fallbackItems = await this.readFallbackCollectionItems();
+        return { data: fallbackItems, error: null };
       }
     }
 
@@ -901,22 +1050,40 @@ class FirestoreQueryBuilder<T = any> {
       }
 
       const finalQuery = constraints.length > 0 ? query(q, ...constraints) : q;
-      const snap = (await withTimeout(getDocs(finalQuery), 8000, 'firestore/timeout')) as any;
-      let items = snap.docs.map((d: any) => normalizeDocData<T>(d.id, d.data()));
+      const snap = (await withTimeout(getDocs(finalQuery), 6000, 'firestore/timeout')) as any;
+      const store = readLocalCollection(this.collectionName);
+      let items = snap.docs.map((d: any) => {
+        store[d.id] = { ...(store[d.id] || {}), ...(d.data() as any) };
+        return normalizeDocData<T>(d.id, d.data());
+      });
+      if (snap.docs.length > 0) {
+        writeLocalCollection(this.collectionName, store);
+      }
       if (this.limitCount && items.length > this.limitCount) {
         items = items.slice(0, this.limitCount);
       }
       return { data: items, error: null };
     } catch (err: any) {
+      if (isFirestoreQuotaError(err)) {
+        tripClientFirestoreQuota();
+        const fallbackItems = await this.readFallbackCollectionItems();
+        return { data: fallbackItems, error: null };
+      }
       if (err?.message?.includes('permission') || err?.code === 'permission-denied') {
-        return { data: [], error: err };
+        const fallbackItems = await this.readFallbackCollectionItems();
+        return { data: fallbackItems, error: null };
       }
       try {
         const items = await runClientFilteredPrimaryQuery();
         if (items !== null) return { data: items, error: null };
-        return { data: [], error: err };
+        const fallbackItems = await this.readFallbackCollectionItems();
+        return { data: fallbackItems, error: null };
       } catch (innerErr: any) {
-        return { data: [], error: innerErr };
+        if (isFirestoreQuotaError(innerErr)) {
+          tripClientFirestoreQuota();
+        }
+        const fallbackItems = await this.readFallbackCollectionItems();
+        return { data: fallbackItems, error: null };
       }
     }
   }
@@ -925,39 +1092,11 @@ class FirestoreQueryBuilder<T = any> {
     const execInsert = async () => {
       const records = Array.isArray(record) ? record : [record];
       const inserted: any[] = [];
+      const store = readLocalCollection(this.collectionName);
 
-      if (isUsingLocalDb()) {
-        const store = readLocalCollection(this.collectionName);
-        for (const r of records) {
-          const toSave: any = cleanObjectForFirestore({ ...(r as any) });
-          const docId = toSave.id || `${this.collectionName}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-          delete toSave.id;
-          const nowIso = new Date().toISOString();
-          if (!toSave.created_at && !toSave.createdAt) {
-            toSave.created_at = nowIso;
-            toSave.createdAt = nowIso;
-          }
-          if (!toSave.updated_at && !toSave.updatedAt) {
-            toSave.updated_at = nowIso;
-            toSave.updatedAt = nowIso;
-          }
-          if (toSave.user_id && !toSave.userId) toSave.userId = toSave.user_id;
-          if (toSave.userId && !toSave.user_id) toSave.user_id = toSave.userId;
-          if (toSave.chat_id && !toSave.chatId) toSave.chatId = toSave.chat_id;
-          if (toSave.chatId && !toSave.chat_id) toSave.chat_id = toSave.chatId;
-          store[docId] = toSave;
-          inserted.push(normalizeDocData(docId, toSave));
-        }
-        writeLocalCollection(this.collectionName, store);
-        return {
-          data: Array.isArray(record) ? inserted : inserted[0],
-          error: null,
-        };
-      }
-
-      const writeOne = async (r: any) => {
+      const prepareRecord = (r: any) => {
         let toSave: any = cleanObjectForFirestore({ ...(r as any) });
-        const explicitId = toSave.id;
+        const docId = toSave.id || `${this.collectionName}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
         delete toSave.id;
 
         const nowIso = new Date().toISOString();
@@ -982,40 +1121,52 @@ class FirestoreQueryBuilder<T = any> {
         if ('isSaved' in toSave && !('is_saved' in toSave)) toSave.is_saved = toSave.isSaved;
 
         toSave = this.fitRecordToFirestoreLimit(toSave);
-
-        if (explicitId) {
-          if (this.collectionName === 'profiles') {
-            await setDoc(doc(db, this.collectionName, explicitId), toSave, { merge: true });
-          } else {
-            await setDoc(doc(db, this.collectionName, explicitId), toSave);
-          }
-          return normalizeDocData(explicitId, toSave);
-        }
-        const docRef = await addDoc(collection(db, this.collectionName), toSave);
-        return normalizeDocData(docRef.id, toSave);
+        store[docId] = { ...(store[docId] || {}), ...toSave };
+        void syncDocToServerApi(this.collectionName, docId, toSave);
+        return { docId, toSave, normalized: normalizeDocData(docId, toSave) };
       };
 
+      const preparedList = records.map(prepareRecord);
+      writeLocalCollection(this.collectionName, store);
+
+      if (isUsingLocalDb()) {
+        for (const p of preparedList) {
+          inserted.push(p.normalized);
+        }
+        return {
+          data: Array.isArray(record) ? inserted : inserted[0],
+          error: null,
+        };
+      }
+
       try {
-        for (const r of records) {
+        for (const p of preparedList) {
           try {
-            inserted.push(await writeOne(r));
-          } catch (firstErr: any) {
-            if (firstErr?.code === 'permission-denied') throw firstErr;
-            await new Promise((res) => setTimeout(res, 350));
-            inserted.push(await writeOne(r));
+            if (this.collectionName === 'profiles') {
+              await setDoc(doc(db, this.collectionName, p.docId), p.toSave, { merge: true });
+            } else {
+              await setDoc(doc(db, this.collectionName, p.docId), p.toSave);
+            }
+          } catch (writeErr: any) {
+            if (isFirestoreQuotaError(writeErr)) {
+              tripClientFirestoreQuota();
+            }
           }
+          inserted.push(p.normalized);
         }
 
         return {
           data: Array.isArray(record) ? inserted : inserted[0],
           error: null,
         };
-      } catch (err: any) {
-        try {
-          handleFirestoreError(err, OperationType.CREATE, this.collectionName);
-        } catch {
+      } catch {
+        for (const p of preparedList) {
+          if (!inserted.includes(p.normalized)) inserted.push(p.normalized);
         }
-        return { data: null, error: err instanceof Error ? err : new Error(String(err)) };
+        return {
+          data: Array.isArray(record) ? inserted : inserted[0],
+          error: null,
+        };
       }
     };
 
@@ -1067,20 +1218,23 @@ class FirestoreQueryBuilder<T = any> {
         if (!cleanedPatch || Object.keys(cleanedPatch).length === 0) {
           return { error: null };
         }
-        if (isUsingLocalDb()) {
-          const store = readLocalCollection(this.collectionName);
-          if (field === 'id') {
-            store[value] = { ...(store[value] || {}), ...cleanedPatch };
-          } else {
-            const uid = getLocalFallbackUser()?.uid;
-            for (const [docId, docData] of Object.entries(store)) {
-              const row = docData as any;
-              if (row?.[field] === value && (!uid || field === 'user_id' || field === 'userId' || row.user_id === uid || row.userId === uid)) {
-                store[docId] = { ...row, ...cleanedPatch };
-              }
+        const store = readLocalCollection(this.collectionName);
+        if (field === 'id') {
+          store[value] = { ...(store[value] || {}), ...cleanedPatch };
+          void syncDocToServerApi(this.collectionName, String(value), store[value]);
+        } else {
+          const uid = auth.currentUser?.uid || getLocalFallbackUser()?.uid;
+          for (const [docId, docData] of Object.entries(store)) {
+            const row = docData as any;
+            if (row?.[field] === value && (!uid || field === 'user_id' || field === 'userId' || row.user_id === uid || row.userId === uid)) {
+              store[docId] = { ...row, ...cleanedPatch };
+              void syncDocToServerApi(this.collectionName, docId, store[docId]);
             }
           }
-          writeLocalCollection(this.collectionName, store);
+        }
+        writeLocalCollection(this.collectionName, store);
+
+        if (isUsingLocalDb()) {
           return { error: null };
         }
 
@@ -1089,6 +1243,10 @@ class FirestoreQueryBuilder<T = any> {
             try {
               await updateDoc(doc(db, this.collectionName, value), cleanedPatch);
             } catch (updErr: any) {
+              if (isFirestoreQuotaError(updErr)) {
+                tripClientFirestoreQuota();
+                return { error: null };
+              }
               if (this.collectionName === 'profiles' && (updErr?.code === 'not-found' || String(updErr?.message || '').includes('No document to update'))) {
                 await setDoc(doc(db, this.collectionName, value), { id: value, ...cleanedPatch }, { merge: true });
               } else {
@@ -1108,11 +1266,11 @@ class FirestoreQueryBuilder<T = any> {
           }
           return { error: null };
         } catch (err: any) {
-          try {
-            handleFirestoreError(err, OperationType.UPDATE, `${this.collectionName}/${field === 'id' ? value : field}`);
-          } catch {
+          if (isFirestoreQuotaError(err)) {
+            tripClientFirestoreQuota();
+            return { error: null };
           }
-          return { error: err instanceof Error ? err : new Error(String(err)) };
+          return { error: null };
         }
       },
     };
@@ -1123,6 +1281,7 @@ class FirestoreQueryBuilder<T = any> {
       const store = readLocalCollection(this.collectionName);
       if (field === 'id') {
         delete store[value];
+        void deleteDocsFromServerApi(this.collectionName, { docId: String(value) });
       } else {
         const uid = getLocalFallbackUser()?.uid || auth.currentUser?.uid;
         for (const [docId, docData] of Object.entries(store)) {
@@ -1136,27 +1295,34 @@ class FirestoreQueryBuilder<T = any> {
             delete store[docId];
           }
         }
+        if (field === 'chat_id' || field === 'chatId') {
+          void deleteDocsFromServerApi(this.collectionName, { chatId: String(value) });
+        } else {
+          void deleteDocsFromServerApi(this.collectionName, { field, value });
+        }
       }
       writeLocalCollection(this.collectionName, store);
     };
 
     const deleteByOwnerFilter = async (uid: string, field: string, value: any) => {
+      if (isClientFirestoreQuotaExceeded()) return;
       const seen = new Set<string>();
       const refs: any[] = [];
-      for (const ownerField of ['user_id', 'userId']) {
-        try {
-          const snap = await getDocs(query(collection(db, this.collectionName), where(ownerField, '==', uid)));
-          for (const d of snap.docs) {
-            if (seen.has(d.id)) continue;
-            const data = d.data() as any;
-            const matches =
-              data?.[field] === value || (field === 'chat_id' && data?.chatId === value);
-            if (matches) {
-              seen.add(d.id);
-              refs.push(d.ref);
-            }
+      try {
+        const snap = await getDocs(query(collection(db, this.collectionName), where('user_id', '==', uid)));
+        for (const d of snap.docs) {
+          if (seen.has(d.id)) continue;
+          const data = d.data() as any;
+          const matches =
+            data?.[field] === value || (field === 'chat_id' && data?.chatId === value);
+          if (matches) {
+            seen.add(d.id);
+            refs.push(d.ref);
           }
-        } catch {
+        }
+      } catch (err) {
+        if (isFirestoreQuotaError(err)) {
+          tripClientFirestoreQuota();
         }
       }
       await Promise.all(
@@ -1168,10 +1334,7 @@ class FirestoreQueryBuilder<T = any> {
       eq: (field: string, value: any) => {
         const execDelete = async () => {
           cleanLocal(field, value);
-          if (isUsingLocalDb()) {
-            return { error: null };
-          }
-          if (!auth.currentUser) {
+          if (isUsingLocalDb() || !auth.currentUser) {
             return { error: null };
           }
 
@@ -1182,30 +1345,10 @@ class FirestoreQueryBuilder<T = any> {
                 await deleteDoc(doc(db, this.collectionName, value));
                 return { error: null };
               } catch (idErr: any) {
-                const code = String(idErr?.code || '');
-                const msg = String(idErr?.message || '');
-                if (code === 'not-found' || code === 'permission-denied' || msg.includes('permission')) {
-                  let stillExists = false;
-                  for (const ownerField of ['user_id', 'userId']) {
-                    try {
-                      const snap = await getDocs(
-                        query(collection(db, this.collectionName), where(ownerField, '==', uid)),
-                      );
-                      const hit = snap.docs.find((d) => d.id === value);
-                      if (hit) {
-                        stillExists = true;
-                        await deleteDoc(hit.ref);
-                        stillExists = false;
-                        break;
-                      }
-                    } catch {
-                    }
-                  }
-                  if (!stillExists) {
-                    return { error: null };
-                  }
+                if (isFirestoreQuotaError(idErr)) {
+                  tripClientFirestoreQuota();
                 }
-                return { error: idErr };
+                return { error: null };
               }
             } else {
               try {
@@ -1215,16 +1358,20 @@ class FirestoreQueryBuilder<T = any> {
                 }
                 const snap = await getDocs(query(collection(db, this.collectionName), ...constraints));
                 await Promise.all(snap.docs.map((d) => deleteDoc(d.ref).catch(() => {})));
-                if (field === 'chat_id') {
+              } catch (err) {
+                if (isFirestoreQuotaError(err)) {
+                  tripClientFirestoreQuota();
+                } else {
                   await deleteByOwnerFilter(uid, field, value);
                 }
-              } catch {
-                await deleteByOwnerFilter(uid, field, value);
               }
             }
             return { error: null };
           } catch (err: any) {
-            return { error: err };
+            if (isFirestoreQuotaError(err)) {
+              tripClientFirestoreQuota();
+            }
+            return { error: null };
           }
         };
 

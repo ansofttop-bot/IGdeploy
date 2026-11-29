@@ -6,10 +6,11 @@ export const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
 /**
  * Strictly DeepSeek < V4.0 models on OpenRouter, differentiated by plan:
  *
- * - Free Plan (lowest-cost DeepSeek < V4.0 models on OpenRouter):
- *     instinct / f1 -> deepseek/deepseek-v3.2      ($0.26 / $0.38 per 1M, Sparse Attention)
- *     chat          -> deepseek/deepseek-v3.2-exp  ($0.27 / $0.41 per 1M)
- *     fallback      -> deepseek/deepseek-chat-v3-0324
+ * - Free Plan (ultra-low-cost / free-shard DeepSeek < V4.0 models on OpenRouter + price-sorted routing):
+ *     instinct      -> deepseek/deepseek-r1-distill-llama-8b  (~$0.03 / $0.04 per 1M tokens)
+ *     chat          -> deepseek/deepseek-r1-distill-qwen-14b  (~$0.05 / $0.07 per 1M tokens)
+ *     f1 / fast     -> deepseek/deepseek-r1-distill-llama-8b  (~$0.03 / $0.04 per 1M tokens)
+ *     fallback      -> deepseek/deepseek-v3.2                 (lowest-cost full tool-calling DeepSeek < V4.0)
  *
  * - Pro Plan (stronger, full-capacity yet economical DeepSeek < V4.0 models):
  *     instinct      -> deepseek/deepseek-v3.1-terminus ($0.27 / $1.00 per 1M, 671B Terminus)
@@ -17,15 +18,21 @@ export const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
  *     f1 / fast     -> deepseek/deepseek-chat-v3-0324  ($0.25 / $1.00 per 1M, 685B V3 0324)
  *     reasoner      -> deepseek/deepseek-r1-0528       ($0.571 / $2.286 per 1M, R1 0528)
  */
-export const OPENROUTER_FREE_INSTINCT = "deepseek/deepseek-v3.2";
-export const OPENROUTER_FREE_CHAT = "deepseek/deepseek-v3.2-exp";
-export const OPENROUTER_FREE_F1 = "deepseek/deepseek-v3.2";
-export const OPENROUTER_FREE_FALLBACK = "deepseek/deepseek-chat-v3-0324";
+export const OPENROUTER_FREE_INSTINCT = "deepseek/deepseek-r1-distill-llama-8b";
+export const OPENROUTER_FREE_CHAT = "deepseek/deepseek-r1-distill-qwen-14b";
+export const OPENROUTER_FREE_F1 = "deepseek/deepseek-r1-distill-llama-8b";
+export const OPENROUTER_FREE_FALLBACK = "deepseek/deepseek-v3.2";
 
 export const OPENROUTER_PRO_INSTINCT = "deepseek/deepseek-v3.1-terminus";
 export const OPENROUTER_PRO_CHAT = "deepseek/deepseek-chat-v3.1";
 export const OPENROUTER_PRO_F1 = "deepseek/deepseek-chat-v3-0324";
 export const OPENROUTER_PRO_REASONER = "deepseek/deepseek-r1-0528";
+
+export const FREE_TIER_MAX_OUTPUT_TOKENS = 1024;
+export const FREE_TIER_MAX_HISTORY_MESSAGES = 6;
+export const FREE_TIER_MAX_SYSTEM_CHARS = 1800;
+export const FREE_TIER_MAX_HISTORY_MSG_CHARS = 1200;
+export const FREE_TIER_MAX_LAST_MSG_CHARS = 3500;
 
 export function getOpenRouterBaseUrl(): string {
   return (process.env.OPENROUTER_BASE_URL || OPENROUTER_BASE_URL).trim().replace(/\/+$/, "");
@@ -76,14 +83,17 @@ export function getOpenRouterFallbackChain(
           primary,
           OPENROUTER_FREE_INSTINCT,
           OPENROUTER_FREE_CHAT,
+          "deepseek/deepseek-r1-distill-qwen-32b",
           OPENROUTER_FREE_FALLBACK,
+          "deepseek/deepseek-chat",
+          "deepseek/deepseek-chat-v3-0324",
         ]
       : [
           primary,
           OPENROUTER_PRO_INSTINCT,
           OPENROUTER_PRO_CHAT,
           OPENROUTER_PRO_F1,
-          OPENROUTER_FREE_INSTINCT,
+          OPENROUTER_FREE_FALLBACK,
         ];
 
   return Array.from(new Set(pool.filter((m) => isStrictlyPreV4Model(m))));
@@ -95,8 +105,14 @@ function stripInlineImages(raw: string): string {
   return raw.replace(DATA_URL_IMG_RE, "[прикреплённое изображение]").trim();
 }
 
+function truncateForFreeTier(text: string, maxChars: number): string {
+  if (!text || text.length <= maxChars) return text;
+  return `${text.slice(0, maxChars)}…`;
+}
+
 function normalizeMessagesForOpenRouter(
   messages: Array<Record<string, unknown>>,
+  tier: "free" | "pro" = "pro",
 ): Array<Record<string, unknown>> {
   const out: Array<Record<string, unknown>> = [];
 
@@ -111,7 +127,12 @@ function normalizeMessagesForOpenRouter(
           : Array.isArray(content)
             ? content.map((p: any) => (typeof p?.text === "string" ? p.text : "")).filter(Boolean).join("\n").trim()
             : "";
-      if (text) out.push({ role: "system", content: text });
+      if (text) {
+        out.push({
+          role: "system",
+          content: tier === "free" ? truncateForFreeTier(text, FREE_TIER_MAX_SYSTEM_CHARS) : text,
+        });
+      }
       continue;
     }
 
@@ -164,12 +185,37 @@ function normalizeMessagesForOpenRouter(
     }
   }
 
-  return out.length > 0 ? out : [{ role: "user", content: "Hello" }];
+  if (out.length === 0) {
+    return [{ role: "user", content: "Hello" }];
+  }
+
+  if (tier === "free") {
+    const systemMsgs = out.filter((m) => m.role === "system").slice(0, 1);
+    const convMsgs = out.filter((m) => m.role !== "system");
+    const recentConv = convMsgs.slice(-FREE_TIER_MAX_HISTORY_MESSAGES).map((m, idx, arr) => {
+      if (typeof m.content !== "string") return m;
+      const isLast = idx === arr.length - 1;
+      const limit = isLast ? FREE_TIER_MAX_LAST_MSG_CHARS : FREE_TIER_MAX_HISTORY_MSG_CHARS;
+      return {
+        ...m,
+        content: truncateForFreeTier(m.content, limit),
+      };
+    });
+    return [...systemMsgs, ...recentConv];
+  }
+
+  return out;
 }
 
 function modelSupportsReasoningParam(modelId: string): boolean {
-  // deepseek-chat-v3-0324 and plain deepseek-chat do not support OpenRouter reasoning control parameter
-  if (/deepseek-chat-v3-0324|\/deepseek-chat$/i.test(modelId)) return false;
+  // deepseek-chat-v3-0324, plain deepseek-chat, and distilled 8b/14b/32b models often reject explicit reasoning object
+  if (/deepseek-chat-v3-0324|\/deepseek-chat$|distill/i.test(modelId)) return false;
+  return true;
+}
+
+function modelSupportsToolsOnOpenRouter(modelId: string): boolean {
+  // Small R1 distilled models on OpenRouter often do not support function calling; skip tools or use v3.2 when tools are needed
+  if (/distill-llama-8b|distill-qwen-14b/i.test(modelId)) return false;
   return true;
 }
 
@@ -185,19 +231,35 @@ function buildOpenRouterPayload(params: {
   jsonMode?: boolean;
   omitReasoningParam?: boolean;
 }): Record<string, unknown> {
-  const normalizedMessages = normalizeMessagesForOpenRouter(params.messages);
-  const hasTools = Array.isArray(params.tools) && params.tools.length > 0;
+  const normalizedMessages = normalizeMessagesForOpenRouter(params.messages, params.tier);
+  const hasTools =
+    Array.isArray(params.tools) &&
+    params.tools.length > 0 &&
+    modelSupportsToolsOnOpenRouter(params.model);
   const isPureR1 = /deepseek-r1/i.test(params.model);
+
+  const effectiveMaxTokens =
+    params.tier === "free"
+      ? Math.min(params.maxTokens || FREE_TIER_MAX_OUTPUT_TOKENS, FREE_TIER_MAX_OUTPUT_TOKENS)
+      : params.maxTokens;
 
   const payload: Record<string, unknown> = {
     model: params.model,
     stream: params.stream,
     temperature: params.temperature ?? 0.65,
     messages: normalizedMessages,
-    ...(params.maxTokens ? { max_tokens: params.maxTokens } : {}),
+    ...(effectiveMaxTokens ? { max_tokens: effectiveMaxTokens } : {}),
     ...(hasTools ? { tools: params.tools, tool_choice: "auto" } : {}),
     ...(params.jsonMode ? { response_format: { type: "json_object" } } : {}),
   };
+
+  // Route Free tier requests to the lowest-priced provider shard on OpenRouter
+  if (params.tier === "free" && !params.omitReasoningParam) {
+    payload.provider = {
+      sort: "price",
+      allow_fallbacks: true,
+    };
+  }
 
   if (!params.omitReasoningParam && modelSupportsReasoningParam(params.model)) {
     if (params.reasoning) {

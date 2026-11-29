@@ -243,6 +243,20 @@ app.all('/api/subscription', async (req, res) => {
   }
 });
 
+app.all('/api/sync', async (req, res) => {
+  try {
+    const webReq = await toWebRequest(req);
+    const mod = await loadApiModule('/src/routes/api/sync.ts', () => import('./src/routes/api/sync.ts'));
+    const webRes = await mod.handleSyncRequest(webReq);
+    await pipeWebResponse(webRes, res);
+  } catch (err: any) {
+    console.error('API /api/sync error:', err);
+    if (!res.headersSent) {
+      res.status(500).json({ error: err.message || 'Internal server error' });
+    }
+  }
+});
+
 app.get('/api/legal', async (req, res) => {
   try {
     const webReq = await toWebRequest(req);

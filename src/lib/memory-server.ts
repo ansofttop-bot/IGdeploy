@@ -14,6 +14,7 @@ import {
 import { callGroqFreeText } from "./groq-free";
 import { callOpenRouterDeepSeekText, isOpenRouterConfigured } from "./openrouter-deepseek";
 import { verifyFirebaseIdToken } from "./auth-server";
+import { deleteSyncedDocs, listSyncedDocs, upsertSyncedDoc } from "./sync-server";
 
 export type MemoryAttachment = {
   name: string;
@@ -209,9 +210,30 @@ function docToMemoryRow(docObj: { name?: string; fields?: Record<string, any>; c
   };
 }
 
+let memoryFirestore429Until = 0;
+const MEMORY_FIRESTORE_429_COOLDOWN_MS = 5 * 60_000;
+
+function readLocalMemoriesForUser(userId: string): MemoryRow[] {
+  const store = readLocalStore();
+  const list = Array.isArray(store[userId]) ? [...store[userId]] : [];
+  list.sort((a, b) => (Date.parse(b.created_at) || 0) - (Date.parse(a.created_at) || 0));
+  return list;
+}
+
+function saveLocalMemoriesForUser(userId: string, rows: MemoryRow[]): void {
+  const store = readLocalStore();
+  store[userId] = rows;
+  writeLocalStore(store);
+}
+
 async function firestoreFetch(pathUrl: string, token: string, init: RequestInit = {}): Promise<any> {
   if (!isFirebaseJwt(token)) {
     throw new Error("Cloud authentication token required for Firestore memory access");
+  }
+  if (Date.now() < memoryFirestore429Until) {
+    const err = new Error("Firestore quota cooldown active") as Error & { status?: number };
+    err.status = 429;
+    throw err;
   }
   const res = await fetch(`${FIRESTORE_REST_BASE}${pathUrl}`, {
     ...init,
@@ -220,7 +242,7 @@ async function firestoreFetch(pathUrl: string, token: string, init: RequestInit 
       authorization: `Bearer ${token}`,
       ...(init.headers || {}),
     },
-    signal: init.signal ?? AbortSignal.timeout(15000),
+    signal: init.signal ?? AbortSignal.timeout(8000),
   });
   const text = await res.text().catch(() => "");
   let json: any = null;
@@ -230,6 +252,9 @@ async function firestoreFetch(pathUrl: string, token: string, init: RequestInit 
     json = null;
   }
   if (!res.ok) {
+    if (res.status === 429) {
+      memoryFirestore429Until = Date.now() + MEMORY_FIRESTORE_429_COOLDOWN_MS;
+    }
     const errMsg =
       (Array.isArray(json) ? json[0]?.error?.message : json?.error?.message) ||
       text.slice(0, 300) ||
@@ -283,6 +308,31 @@ async function fetchMemoriesFromFirestore(userId: string, token: string): Promis
   if (existingReq) return existingReq;
 
   const req = (async () => {
+    const localRows = readLocalMemoriesForUser(userId);
+    const syncedDocs = await listSyncedDocs(userId, "memories").catch(() => []);
+    const byId = new Map<string, MemoryRow>();
+    for (const r of localRows) {
+      if (r.id) byId.set(r.id, r);
+    }
+    for (const d of syncedDocs) {
+      const id = String(d.id || "");
+      if (!id) continue;
+      byId.set(id, {
+        id,
+        content: String(d.content ?? ""),
+        kind: String(d.kind ?? "other"),
+        created_at: String(d.created_at ?? d.createdAt ?? new Date().toISOString()),
+        ...(d.attachment && typeof d.attachment === "object" ? { attachment: d.attachment } : {}),
+      });
+    }
+
+    if (Date.now() < memoryFirestore429Until) {
+      const fallbackList = Array.from(byId.values()).sort(
+        (a, b) => (Date.parse(b.created_at) || 0) - (Date.parse(a.created_at) || 0),
+      );
+      return fallbackList;
+    }
+
     const runOwnerQuery = (fieldPath: "user_id" | "userId") =>
       firestoreFetch(":runQuery", token, {
         method: "POST",
@@ -308,29 +358,28 @@ async function fetchMemoriesFromFirestore(userId: string, token: string): Promis
       snakeErr = err;
     }
 
-    const byId = new Map<string, MemoryRow>();
     for (const r of snakeRows) {
       if (!r.document?.name) continue;
       const row = docToMemoryRow(r.document);
-      if (row.id && !byId.has(row.id)) {
+      if (row.id) {
         byId.set(row.id, row);
+        void upsertSyncedDoc(userId, "memories", row.id, row).catch(() => {});
       }
     }
 
-    // Only run legacy userId fallback if user_id returned empty or errored
-    if (byId.size === 0) {
+    // Only run legacy userId fallback if user_id returned empty and Firestore isn't 429
+    if (snakeRows.length === 0 && Date.now() >= memoryFirestore429Until) {
       try {
         const camelRows = (await runOwnerQuery("userId")) || [];
         for (const r of camelRows) {
           if (!r.document?.name) continue;
           const row = docToMemoryRow(r.document);
-          if (row.id && !byId.has(row.id)) {
+          if (row.id) {
             byId.set(row.id, row);
           }
         }
-      } catch (camelErr) {
-        if (snakeErr) throw snakeErr;
-        throw camelErr;
+      } catch {
+        // Fallback to localRows below instead of throwing 429
       }
     }
 
@@ -340,6 +389,10 @@ async function fetchMemoriesFromFirestore(userId: string, token: string): Promis
       const tb = Date.parse(b.created_at) || 0;
       return tb - ta;
     });
+
+    if (memories.length > 0 && !snakeErr) {
+      saveLocalMemoriesForUser(userId, memories);
+    }
 
     const now = Date.now();
     store.entries.set(userId, {
@@ -365,13 +418,10 @@ export async function listAllMemories(
   opts?: { bypassCache?: boolean },
 ): Promise<MemoryRow[]> {
   if (token && isLocalFallbackToken(token)) {
-    const store = readLocalStore();
-    const list = Array.isArray(store[userId]) ? [...store[userId]] : [];
-    list.sort((a, b) => (Date.parse(b.created_at) || 0) - (Date.parse(a.created_at) || 0));
-    return list;
+    return readLocalMemoriesForUser(userId);
   }
   if (!token || !isFirebaseJwt(token)) {
-    return [];
+    return readLocalMemoriesForUser(userId);
   }
   const store = getMemoryCacheStore();
   if (!opts?.bypassCache) {
@@ -381,7 +431,6 @@ export async function listAllMemories(
       return cached.rows;
     }
     if (cached && cached.staleUntil > now) {
-      // Stale-while-revalidate: return cached memories immediately in 0ms and refresh in background
       void fetchMemoriesFromFirestore(userId, token).catch(() => {});
       return cached.rows;
     }
@@ -400,19 +449,25 @@ export async function createMemory(
   },
 ): Promise<MemoryRow> {
   const now = new Date().toISOString();
-  if (isLocalFallbackToken(token)) {
+  const saveLocally = (customId?: string): MemoryRow => {
     const store = readLocalStore();
     const list = Array.isArray(store[userId]) ? store[userId] : [];
     const row: MemoryRow = {
-      id: `loc_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+      id: customId || `loc_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
       content: input.content.trim().slice(0, 4000),
       kind: (input.kind || "other").slice(0, 30),
       created_at: now,
       ...(input.attachment ? { attachment: input.attachment } : {}),
     };
-    store[userId] = [row, ...list];
+    store[userId] = [row, ...list.filter((m) => m.id !== row.id)];
     writeLocalStore(store);
+    void upsertSyncedDoc(userId, "memories", row.id, row).catch(() => {});
+    invalidateMemoryCache(userId);
     return row;
+  };
+
+  if (isLocalFallbackToken(token) || Date.now() < memoryFirestore429Until) {
+    return saveLocally();
   }
 
   const payload: Record<string, unknown> = {
@@ -429,13 +484,17 @@ export async function createMemory(
     payload.attachment = input.attachment;
   }
 
-  const created = await firestoreFetch("/memories", token, {
-    method: "POST",
-    body: JSON.stringify({ fields: encodeFields(payload) }),
-  });
-
-  invalidateMemoryCache(userId);
-  return docToMemoryRow(created);
+  try {
+    const created = await firestoreFetch("/memories", token, {
+      method: "POST",
+      body: JSON.stringify({ fields: encodeFields(payload) }),
+    });
+    const row = docToMemoryRow(created);
+    saveLocally(row.id);
+    return row;
+  } catch {
+    return saveLocally();
+  }
 }
 
 export async function updateMemory(
@@ -449,7 +508,7 @@ export async function updateMemory(
   },
 ): Promise<MemoryRow> {
   const now = new Date().toISOString();
-  if (isLocalFallbackToken(token)) {
+  const updateLocally = (): MemoryRow | null => {
     const store = readLocalStore();
     const list = Array.isArray(store[userId]) ? store[userId] : [];
     let updatedRow: MemoryRow | null = null;
@@ -467,11 +526,18 @@ export async function updateMemory(
       };
       return updatedRow;
     });
-    if (!updatedRow) {
-      throw new Error("Memory item not found");
+    if (updatedRow) {
+      writeLocalStore(store);
+      void upsertSyncedDoc(userId, "memories", id, updatedRow).catch(() => {});
+      invalidateMemoryCache(userId);
     }
-    writeLocalStore(store);
     return updatedRow;
+  };
+
+  if (isLocalFallbackToken(token) || Date.now() < memoryFirestore429Until) {
+    const localUpdated = updateLocally();
+    if (localUpdated) return localUpdated;
+    throw new Error("Memory item not found");
   }
 
   const fieldsObj: Record<string, unknown> = {
@@ -493,28 +559,51 @@ export async function updateMemory(
     }
   }
 
-  const qs = maskPaths.map((p) => `updateMask.fieldPaths=${encodeURIComponent(p)}`).join("&");
-  const updated = await firestoreFetch(`/memories/${encodeURIComponent(id)}?${qs}`, token, {
-    method: "PATCH",
-    body: JSON.stringify({ fields: encodeFields(fieldsObj) }),
-  });
-
-  invalidateMemoryCache(userId);
-  return docToMemoryRow(updated);
+  try {
+    const qs = maskPaths.map((p) => `updateMask.fieldPaths=${encodeURIComponent(p)}`).join("&");
+    const updated = await firestoreFetch(`/memories/${encodeURIComponent(id)}?${qs}`, token, {
+      method: "PATCH",
+      body: JSON.stringify({ fields: encodeFields(fieldsObj) }),
+    });
+    updateLocally();
+    invalidateMemoryCache(userId);
+    return docToMemoryRow(updated);
+  } catch (err) {
+    const localUpdated = updateLocally();
+    if (localUpdated) return localUpdated;
+    throw err;
+  }
 }
 
 export async function deleteMemory(token: string, id: string): Promise<void> {
-  if (isLocalFallbackToken(token)) {
-    const store = readLocalStore();
-    const list = Array.isArray(store[token]) ? store[token] : [];
-    store[token] = list.filter((m) => m.id !== id);
+  const store = readLocalStore();
+  let modified = false;
+  for (const [uid, list] of Object.entries(store)) {
+    if (Array.isArray(list) && list.some((m) => m.id === id)) {
+      store[uid] = list.filter((m) => m.id !== id);
+      modified = true;
+      void deleteSyncedDocs(uid, "memories", { docId: id }).catch(() => {});
+    }
+  }
+  if (modified) {
     writeLocalStore(store);
+  }
+  const user = await getUserFromToken(token).catch(() => null);
+  if (user?.id) {
+    void deleteSyncedDocs(user.id, "memories", { docId: id }).catch(() => {});
+  }
+  invalidateMemoryCache();
+
+  if (isLocalFallbackToken(token) || Date.now() < memoryFirestore429Until) {
     return;
   }
-  await firestoreFetch(`/memories/${encodeURIComponent(id)}`, token, {
-    method: "DELETE",
-  });
-  invalidateMemoryCache();
+  try {
+    await firestoreFetch(`/memories/${encodeURIComponent(id)}`, token, {
+      method: "DELETE",
+    });
+  } catch {
+    // Already removed from local mirror
+  }
 }
 
 function normalizeForMatch(s: string): string {

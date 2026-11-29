@@ -4,7 +4,11 @@ let sharedPool: Pool | null = null;
 
 function resolvePostgresConnectionString(): string | null {
   const direct =
-    (process.env.POSTGRES_URL ||
+    (process.env.SUPABASE_DB_URL ||
+      process.env.SUPABASE_POSTGRES_URL ||
+      process.env.POSTGRES_URL ||
+      process.env.POSTGRES_PRISMA_URL ||
+      process.env.POSTGRES_URL_NON_POOLING ||
       process.env.DATABASE_URL ||
       process.env.PG_CONNECTION_STRING ||
       "").trim();
@@ -28,21 +32,37 @@ export function getPostgresPool(): Pool {
   if (sharedPool) return sharedPool;
   const connectionString = resolvePostgresConnectionString();
   if (!connectionString) {
-    throw new Error("PostgreSQL is not configured (set POSTGRES_URL or DATABASE_URL).");
+    throw new Error("PostgreSQL is not configured (set DATABASE_URL or POSTGRES_URL).");
   }
 
   const sslMode = (process.env.POSTGRES_SSL || process.env.PGSSLMODE || "").toLowerCase();
+  const isHostedCloudPg = /supabase\.(co|com)|neon\.tech|railway\.app|render\.com|aivencloud\.com/i.test(
+    connectionString,
+  );
   const useSsl =
+    isHostedCloudPg ||
     sslMode === "require" ||
     sslMode === "true" ||
-    /sslmode=require/i.test(connectionString);
+    /sslmode=(require|verify-full|no-verify)/i.test(connectionString);
+
+  // Strip sslmode from URL when passing explicit ssl config so pg doesn't override rejectUnauthorized: false on Supabase pooler
+  const normalizedUrl = isHostedCloudPg
+    ? connectionString.replace(/([?&])sslmode=[^&]+(&|$)/i, (_m, p1, p2) => (p2 === "&" ? p1 : ""))
+    : connectionString;
 
   sharedPool = new Pool({
-    connectionString,
+    connectionString: normalizedUrl,
     max: Number(process.env.PG_POOL_MAX || 10),
     idleTimeoutMillis: 30_000,
     connectionTimeoutMillis: 8_000,
-    ...(useSsl ? { ssl: { rejectUnauthorized: process.env.PG_SSL_REJECT_UNAUTHORIZED !== "false" } } : {}),
+    ...(useSsl
+      ? {
+          ssl: {
+            rejectUnauthorized:
+              !isHostedCloudPg && process.env.PG_SSL_REJECT_UNAUTHORIZED === "true",
+          },
+        }
+      : {}),
   });
 
   return sharedPool;

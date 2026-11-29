@@ -16,6 +16,16 @@ import {
   handleFirestoreError,
   type Unsubscribe,
 } from "./firebase";
+import {
+  readLocalCollection,
+  writeLocalCollection,
+  isFirestoreQuotaError,
+  isClientFirestoreQuotaExceeded,
+  tripClientFirestoreQuota,
+  fetchDocsFromServerApi,
+  syncDocToServerApi,
+  deleteDocsFromServerApi,
+} from "./firebase-service";
 
 export const CLOUD_UID_KEY = "igseek:cloud_uid";
 export const ENGINE_PROJ_PREFIX = "igseek:engine_proj_";
@@ -267,8 +277,8 @@ function parseIsoMs(val: unknown): number {
 }
 
 /**
- * Subscribes to both `user_id == uid` and `userId == uid` queries on a collection,
- * deduplicating documents by ID so legacy and new documents both sync in real time.
+ * Subscribes to user-owned documents on a collection, combining real-time local + `/api/sync`
+ * server backup with Firestore listeners (and automatically falling back when Firestore hits 429 quota).
  */
 function subscribeDualOwnerCollection(
   collectionName: string,
@@ -286,40 +296,114 @@ function subscribeDualOwnerCollection(
 
   const snakeMap = new Map<string, Record<string, any>>();
   const camelMap = new Map<string, Record<string, any>>();
+  const fallbackMap = new Map<string, Record<string, any>>();
   let snakeReady = false;
   let camelReady = false;
+  let fallbackReady = false;
   let snakeFailed = false;
   let camelFailed = false;
 
+  const refreshLocalFallback = () => {
+    const store = readLocalCollection(collectionName);
+    fallbackMap.clear();
+    for (const [id, raw] of Object.entries(store)) {
+      if (!raw || typeof raw !== "object") continue;
+      const docOwner = raw.user_id || raw.userId;
+      if (!docOwner || docOwner === uid) {
+        fallbackMap.set(id, raw);
+      }
+    }
+    fallbackReady = true;
+  };
+
   const emit = () => {
     if (disposed) return;
-    if (!snakeReady && !snakeFailed && !camelReady && !camelFailed) return;
+    if (!snakeReady && !snakeFailed && !camelReady && !camelFailed && !fallbackReady) return;
     const merged = new Map<string, Record<string, any>>();
+    for (const [id, data] of fallbackMap.entries()) merged.set(id, data);
     for (const [id, data] of camelMap.entries()) merged.set(id, data);
     for (const [id, data] of snakeMap.entries()) merged.set(id, data);
     const list = Array.from(merged.entries()).map(([id, data]) => ({ id, data }));
     onDocs(list);
   };
 
+  // 1. Immediately emit cached local documents so UI is never blank
+  refreshLocalFallback();
+  if (fallbackMap.size > 0) {
+    emit();
+  }
+
+  // 2. Listen for local / server-sync updates in real time
+  const onLocalDbUpdated = (ev: Event) => {
+    if (disposed) return;
+    const detail = (ev as CustomEvent<{ table?: string }>)?.detail;
+    if (!detail?.table || detail.table === collectionName) {
+      refreshLocalFallback();
+      emit();
+    }
+  };
+  if (typeof window !== "undefined") {
+    window.addEventListener("igseek:local-db-updated", onLocalDbUpdated);
+  }
+
+  // 3. Pull latest documents from `/api/sync` server database
+  void fetchDocsFromServerApi(collectionName).then((serverDocs) => {
+    if (disposed) return;
+    if (serverDocs.length > 0) {
+      const store = readLocalCollection(collectionName);
+      for (const d of serverDocs) {
+        const docId = String(d.id || "");
+        if (!docId) continue;
+        store[docId] = { ...(store[docId] || {}), ...d, id: docId };
+      }
+      writeLocalCollection(collectionName, store);
+    }
+    refreshLocalFallback();
+    emit();
+  });
+
   void waitForCloudAuth(uid).then((activeUid) => {
     if (disposed || !activeUid) return;
 
+    if (isClientFirestoreQuotaExceeded()) {
+      snakeFailed = true;
+      camelFailed = true;
+      refreshLocalFallback();
+      emit();
+      return;
+    }
+
     const qSnake = query(collection(db, collectionName), where("user_id", "==", activeUid));
     const attachCamelFallback = () => {
-      if (disposed || unsubCamel) return;
+      if (disposed || unsubCamel || isClientFirestoreQuotaExceeded()) return;
       const qCamel = query(collection(db, collectionName), where("userId", "==", activeUid));
       unsubCamel = onSnapshot(
         qCamel,
         (snap) => {
           camelMap.clear();
+          const store = readLocalCollection(collectionName);
+          let updatedLocal = false;
           for (const d of snap.docs) {
-            camelMap.set(d.id, d.data() as Record<string, any>);
+            const data = d.data() as Record<string, any>;
+            camelMap.set(d.id, data);
+            store[d.id] = { id: d.id, ...data };
+            updatedLocal = true;
+            void syncDocToServerApi(collectionName, d.id, { id: d.id, ...data });
+          }
+          if (updatedLocal) {
+            writeLocalCollection(collectionName, store);
           }
           camelReady = true;
           emit();
         },
         (err) => {
           camelFailed = true;
+          if (isFirestoreQuotaError(err)) {
+            tripClientFirestoreQuota();
+            refreshLocalFallback();
+            emit();
+            return;
+          }
           if (snakeFailed && onError) {
             onError(err);
           }
@@ -331,18 +415,33 @@ function subscribeDualOwnerCollection(
       qSnake,
       (snap) => {
         snakeMap.clear();
+        const store = readLocalCollection(collectionName);
+        let updatedLocal = false;
         for (const d of snap.docs) {
-          snakeMap.set(d.id, d.data() as Record<string, any>);
+          const data = d.data() as Record<string, any>;
+          snakeMap.set(d.id, data);
+          store[d.id] = { id: d.id, ...data };
+          updatedLocal = true;
+          void syncDocToServerApi(collectionName, d.id, { id: d.id, ...data });
+        }
+        if (updatedLocal) {
+          writeLocalCollection(collectionName, store);
         }
         snakeReady = true;
         // Only open legacy userId listener if primary user_id returned zero docs
-        if (snap.empty && !unsubCamel) {
+        if (snap.empty && !unsubCamel && !isClientFirestoreQuotaExceeded()) {
           attachCamelFallback();
         }
         emit();
       },
       (err) => {
         snakeFailed = true;
+        if (isFirestoreQuotaError(err)) {
+          tripClientFirestoreQuota();
+          refreshLocalFallback();
+          emit();
+          return;
+        }
         attachCamelFallback();
         if (camelFailed && onError) {
           onError(err);
@@ -358,6 +457,9 @@ function subscribeDualOwnerCollection(
 
   return () => {
     disposed = true;
+    if (typeof window !== "undefined") {
+      window.removeEventListener("igseek:local-db-updated", onLocalDbUpdated);
+    }
     try {
       unsubSnake?.();
     } catch {}
@@ -554,10 +656,12 @@ export async function createCloudMemory(
   uid: string,
   input: { content: string; kind?: string; attachment?: SyncedMemoryAttachment | null },
 ): Promise<SyncedMemoryRow | null> {
-  const activeUid = await waitForCloudAuth(uid);
+  const activeUid = (await waitForCloudAuth(uid)) || uid;
   if (!activeUid) return null;
   const now = new Date().toISOString();
+  const generatedId = `mem_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
   const payload = cleanFirestorePayload({
+    id: generatedId,
     user_id: activeUid,
     userId: activeUid,
     content: input.content.trim().slice(0, 4000),
@@ -568,19 +672,33 @@ export async function createCloudMemory(
     updatedAt: now,
     ...(input.attachment ? { attachment: input.attachment } : {}),
   });
-  try {
-    const ref = await addDoc(collection(db, "memories"), payload);
-    return {
-      id: ref.id,
-      content: payload.content,
-      kind: payload.kind,
-      created_at: now,
-      ...(input.attachment ? { attachment: input.attachment } : {}),
-    };
-  } catch (err) {
-    handleFirestoreError(err, OperationType.CREATE, "memories");
-    return null;
+
+  const store = readLocalCollection("memories");
+  store[generatedId] = payload;
+  writeLocalCollection("memories", store);
+  void syncDocToServerApi("memories", generatedId, payload);
+
+  if (!isClientFirestoreQuotaExceeded()) {
+    try {
+      await setDoc(doc(db, "memories", generatedId), payload, { merge: true });
+    } catch (err) {
+      if (isFirestoreQuotaError(err)) {
+        tripClientFirestoreQuota();
+      } else {
+        try {
+          handleFirestoreError(err, OperationType.CREATE, "memories");
+        } catch {}
+      }
+    }
   }
+
+  return {
+    id: generatedId,
+    content: payload.content,
+    kind: payload.kind,
+    created_at: now,
+    ...(input.attachment ? { attachment: input.attachment } : {}),
+  };
 }
 
 export async function updateCloudMemory(
@@ -588,7 +706,7 @@ export async function updateCloudMemory(
   id: string,
   input: { content: string; kind?: string; attachment?: SyncedMemoryAttachment | null },
 ): Promise<boolean> {
-  const activeUid = await waitForCloudAuth(uid);
+  const activeUid = (await waitForCloudAuth(uid)) || uid;
   if (!activeUid || !id) return false;
   const now = new Date().toISOString();
   const patch: Record<string, any> = {
@@ -602,25 +720,53 @@ export async function updateCloudMemory(
   if (input.attachment !== undefined) {
     patch.attachment = input.attachment;
   }
-  try {
-    await updateDoc(doc(db, "memories", id), cleanFirestorePayload(patch));
-    return true;
-  } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, `memories/${id}`);
-    return false;
+
+  const store = readLocalCollection("memories");
+  const merged = { ...(store[id] || { id, created_at: now, createdAt: now }), ...cleanFirestorePayload(patch), id };
+  store[id] = merged;
+  writeLocalCollection("memories", store);
+  void syncDocToServerApi("memories", id, merged);
+
+  if (!isClientFirestoreQuotaExceeded()) {
+    try {
+      await updateDoc(doc(db, "memories", id), cleanFirestorePayload(patch));
+    } catch (err) {
+      if (isFirestoreQuotaError(err)) {
+        tripClientFirestoreQuota();
+      } else {
+        try {
+          handleFirestoreError(err, OperationType.UPDATE, `memories/${id}`);
+        } catch {}
+      }
+    }
   }
+  return true;
 }
 
 export async function deleteCloudMemory(id: string): Promise<boolean> {
-  const activeUid = await waitForCloudAuth();
-  if (!activeUid || !id) return false;
-  try {
-    await deleteDoc(doc(db, "memories", id));
-    return true;
-  } catch (err) {
-    handleFirestoreError(err, OperationType.DELETE, `memories/${id}`);
-    return false;
+  if (!id) return false;
+  const store = readLocalCollection("memories");
+  if (store[id]) {
+    delete store[id];
+    writeLocalCollection("memories", store);
   }
+  void deleteDocsFromServerApi("memories", { docId: id });
+
+  const activeUid = await waitForCloudAuth();
+  if (activeUid && !isClientFirestoreQuotaExceeded()) {
+    try {
+      await deleteDoc(doc(db, "memories", id));
+    } catch (err) {
+      if (isFirestoreQuotaError(err)) {
+        tripClientFirestoreQuota();
+      } else {
+        try {
+          handleFirestoreError(err, OperationType.DELETE, `memories/${id}`);
+        } catch {}
+      }
+    }
+  }
+  return true;
 }
 
 // ─── Engine Projects Real-Time Sync ──────────────────────────────────────────
@@ -787,6 +933,7 @@ export async function saveCloudEngineProject(
   }));
 
   const payload = cleanFirestorePayload({
+    id: docId,
     userId: activeUid,
     user_id: activeUid,
     title: (input.title || "Engine project").slice(0, 200),
@@ -798,15 +945,23 @@ export async function saveCloudEngineProject(
     createdAt: now,
   });
 
+  const store = readLocalCollection("engine_projects");
+  const prevCreated = store[docId]?.createdAt;
+  if (prevCreated) payload.createdAt = prevCreated;
+  store[docId] = payload;
+  writeLocalCollection("engine_projects", store);
+  void syncDocToServerApi("engine_projects", docId, payload);
+
+  if (isClientFirestoreQuotaExceeded()) return;
+
   try {
     const ref = doc(db, "engine_projects", docId);
-    const existing = await getDoc(ref).catch(() => null);
-    if (existing?.exists()) {
-      const prevCreated = (existing.data() as any)?.createdAt;
-      if (prevCreated) payload.createdAt = prevCreated;
-    }
     await setDoc(ref, payload, { merge: true });
   } catch (err) {
+    if (isFirestoreQuotaError(err)) {
+      tripClientFirestoreQuota();
+      return;
+    }
     try {
       handleFirestoreError(err, OperationType.WRITE, `engine_projects/${docId}`);
     } catch {
@@ -815,12 +970,23 @@ export async function saveCloudEngineProject(
 }
 
 export async function deleteCloudEngineProject(uid: string, chatId: string): Promise<void> {
-  const activeUid = await waitForCloudAuth(uid);
-  if (!activeUid || !chatId) return;
+  if (!chatId) return;
   const docId = sanitizeDocId(chatId);
+  const store = readLocalCollection("engine_projects");
+  if (store[docId]) {
+    delete store[docId];
+    writeLocalCollection("engine_projects", store);
+  }
+  void deleteDocsFromServerApi("engine_projects", { docId });
+
+  const activeUid = await waitForCloudAuth(uid);
+  if (!activeUid || isClientFirestoreQuotaExceeded()) return;
   try {
     await deleteDoc(doc(db, "engine_projects", docId));
-  } catch {
+  } catch (err) {
+    if (isFirestoreQuotaError(err)) {
+      tripClientFirestoreQuota();
+    }
   }
 }
 
@@ -1009,11 +1175,12 @@ export async function upsertCloudLibraryFiles(
   uid: string,
   files: SyncedLibraryFile[]
 ): Promise<{ synced: number; failed: number }> {
-  const activeUid = await waitForCloudAuth(uid);
+  const activeUid = (await waitForCloudAuth(uid)) || uid;
   if (!activeUid || !files.length) return { synced: 0, failed: 0 };
 
   let synced = 0;
   let failed = 0;
+  const store = readLocalCollection("library_files");
 
   await Promise.all(
     files.map(async (f) => {
@@ -1023,6 +1190,7 @@ export async function upsertCloudLibraryFiles(
       const safeContent = content.length > 850_000 ? content.slice(0, 850_000) : content;
       const now = new Date().toISOString();
       const payload = cleanFirestorePayload({
+        id: docId,
         userId: activeUid,
         user_id: activeUid,
         name: f.name.slice(0, 260),
@@ -1038,10 +1206,24 @@ export async function upsertCloudLibraryFiles(
         updatedAt: f.updatedAt || now,
         updated_at: f.updatedAt || now,
       });
+
+      store[docId] = payload;
+      void syncDocToServerApi("library_files", docId, payload);
+
+      if (isClientFirestoreQuotaExceeded()) {
+        synced += 1;
+        return;
+      }
+
       try {
         await setDoc(doc(db, "library_files", docId), payload, { merge: true });
         synced += 1;
       } catch (err) {
+        if (isFirestoreQuotaError(err)) {
+          tripClientFirestoreQuota();
+          synced += 1;
+          return;
+        }
         failed += 1;
         try {
           handleFirestoreError(err, OperationType.WRITE, `library_files/${docId}`);
@@ -1051,6 +1233,7 @@ export async function upsertCloudLibraryFiles(
     }),
   );
 
+  writeLocalCollection("library_files", store);
   return { synced, failed };
 }
 
@@ -1059,38 +1242,60 @@ export async function renameCloudLibraryFile(
   fileId: string,
   newName: string
 ): Promise<boolean> {
-  const activeUid = await waitForCloudAuth(uid);
+  const activeUid = (await waitForCloudAuth(uid)) || uid;
   if (!activeUid || !fileId || !newName) return false;
   const docId = sanitizeDocId(fileId);
-  try {
-    await updateDoc(doc(db, "library_files", docId), {
-      name: newName.slice(0, 260),
-      updatedAt: new Date().toISOString(),
-    });
-    return true;
-  } catch (err) {
-    try {
-      handleFirestoreError(err, OperationType.UPDATE, `library_files/${docId}`);
-    } catch {
-    }
-    return false;
+  const now = new Date().toISOString();
+  const store = readLocalCollection("library_files");
+  if (store[docId]) {
+    store[docId] = { ...store[docId], name: newName.slice(0, 260), updatedAt: now, updated_at: now };
+    writeLocalCollection("library_files", store);
+    void syncDocToServerApi("library_files", docId, store[docId]);
   }
+  if (!isClientFirestoreQuotaExceeded()) {
+    try {
+      await updateDoc(doc(db, "library_files", docId), {
+        name: newName.slice(0, 260),
+        updatedAt: now,
+      });
+    } catch (err) {
+      if (isFirestoreQuotaError(err)) {
+        tripClientFirestoreQuota();
+      } else {
+        try {
+          handleFirestoreError(err, OperationType.UPDATE, `library_files/${docId}`);
+        } catch {}
+      }
+    }
+  }
+  return true;
 }
 
 export async function deleteCloudLibraryFile(uid: string, fileId: string): Promise<boolean> {
-  const activeUid = await waitForCloudAuth(uid);
-  if (!activeUid || !fileId) return false;
+  if (!fileId) return false;
   const docId = sanitizeDocId(fileId);
-  try {
-    await deleteDoc(doc(db, "library_files", docId));
-    return true;
-  } catch (err) {
-    try {
-      handleFirestoreError(err, OperationType.DELETE, `library_files/${docId}`);
-    } catch {
-    }
-    return false;
+  const store = readLocalCollection("library_files");
+  if (store[docId]) {
+    delete store[docId];
+    writeLocalCollection("library_files", store);
   }
+  void deleteDocsFromServerApi("library_files", { docId });
+
+  const activeUid = await waitForCloudAuth(uid);
+  if (activeUid && !isClientFirestoreQuotaExceeded()) {
+    try {
+      await deleteDoc(doc(db, "library_files", docId));
+    } catch (err) {
+      if (isFirestoreQuotaError(err)) {
+        tripClientFirestoreQuota();
+      } else {
+        try {
+          handleFirestoreError(err, OperationType.DELETE, `library_files/${docId}`);
+        } catch {}
+      }
+    }
+  }
+  return true;
 }
 
 export async function assignCloudLibraryFileProject(
@@ -1098,25 +1303,41 @@ export async function assignCloudLibraryFileProject(
   fileId: string,
   projectId: string | null,
 ): Promise<boolean> {
-  const activeUid = await waitForCloudAuth(uid);
+  const activeUid = (await waitForCloudAuth(uid)) || uid;
   if (!activeUid || !fileId) return false;
   const docId = sanitizeDocId(fileId);
   const now = new Date().toISOString();
-  try {
-    await updateDoc(doc(db, "library_files", docId), {
+  const store = readLocalCollection("library_files");
+  if (store[docId]) {
+    store[docId] = {
+      ...store[docId],
       projectId: projectId ?? null,
       project_id: projectId ?? null,
       updatedAt: now,
       updated_at: now,
-    });
-    return true;
-  } catch (err) {
-    try {
-      handleFirestoreError(err, OperationType.UPDATE, `library_files/${docId}`);
-    } catch {
-    }
-    return false;
+    };
+    writeLocalCollection("library_files", store);
+    void syncDocToServerApi("library_files", docId, store[docId]);
   }
+  if (!isClientFirestoreQuotaExceeded()) {
+    try {
+      await updateDoc(doc(db, "library_files", docId), {
+        projectId: projectId ?? null,
+        project_id: projectId ?? null,
+        updatedAt: now,
+        updated_at: now,
+      });
+    } catch (err) {
+      if (isFirestoreQuotaError(err)) {
+        tripClientFirestoreQuota();
+      } else {
+        try {
+          handleFirestoreError(err, OperationType.UPDATE, `library_files/${docId}`);
+        } catch {}
+      }
+    }
+  }
+  return true;
 }
 
 export async function unlinkProjectCloudAssets(uid: string, projectId: string): Promise<void> {
@@ -1319,12 +1540,25 @@ export interface MigrationSummary {
 
 async function fetchExistingIdsForOwner(colName: string, uid: string): Promise<Set<string>> {
   const ids = new Set<string>();
-  const [snakeSnap, camelSnap] = await Promise.all([
-    getDocs(query(collection(db, colName), where("user_id", "==", uid))).catch(() => null),
-    getDocs(query(collection(db, colName), where("userId", "==", uid))).catch(() => null),
-  ]);
-  snakeSnap?.docs.forEach((d) => ids.add(d.id));
-  camelSnap?.docs.forEach((d) => ids.add(d.id));
+  const localStore = readLocalCollection(colName);
+  for (const [id, raw] of Object.entries(localStore)) {
+    const owner = raw?.user_id || raw?.userId;
+    if (!owner || owner === uid) ids.add(id);
+  }
+  const serverDocs = await fetchDocsFromServerApi(colName).catch(() => []);
+  for (const d of serverDocs) {
+    if (d?.id) ids.add(String(d.id));
+  }
+  if (!isClientFirestoreQuotaExceeded()) {
+    try {
+      const snakeSnap = await getDocs(query(collection(db, colName), where("user_id", "==", uid)));
+      snakeSnap.docs.forEach((d) => ids.add(d.id));
+    } catch (err) {
+      if (isFirestoreQuotaError(err)) {
+        tripClientFirestoreQuota();
+      }
+    }
+  }
   return ids;
 }
 
@@ -1448,25 +1682,33 @@ export async function migrateLocalDataToCloud(
         seenProjIds.add(docId);
         const created = String(proj.created_at || proj.updated_at || now).slice(0, 64);
         const updated = String(proj.updated_at || now).slice(0, 64);
+        const projPayload = cleanFirestorePayload({
+          id: docId,
+          user_id: activeUid,
+          userId: activeUid,
+          name: String(proj.name).trim().slice(0, 100) || "Untitled project",
+          created_at: created,
+          createdAt: created,
+          updated_at: updated,
+          updatedAt: updated,
+        });
+        void syncDocToServerApi("projects", docId, projPayload);
+        if (isClientFirestoreQuotaExceeded()) {
+          summary.projects += 1;
+          continue;
+        }
         try {
-          await setDoc(
-            doc(db, "projects", docId),
-            cleanFirestorePayload({
-              user_id: activeUid,
-              userId: activeUid,
-              name: String(proj.name).trim().slice(0, 100) || "Untitled project",
-              created_at: created,
-              createdAt: created,
-              updated_at: updated,
-              updatedAt: updated,
-            }),
-            { merge: true },
-          );
+          await setDoc(doc(db, "projects", docId), projPayload, { merge: true });
           summary.projects += 1;
         } catch (err) {
-          try {
-            handleFirestoreError(err, OperationType.WRITE, `projects/${docId}`);
-          } catch {}
+          if (isFirestoreQuotaError(err)) {
+            tripClientFirestoreQuota();
+            summary.projects += 1;
+          } else {
+            try {
+              handleFirestoreError(err, OperationType.WRITE, `projects/${docId}`);
+            } catch {}
+          }
         }
       }
 
@@ -1523,31 +1765,39 @@ export async function migrateLocalDataToCloud(
         const updated = String(c.updated_at || c.updatedAt || now).slice(0, 64);
         const chatType = c.chat_type === "engine" || c.chatType === "engine" || docId.startsWith("engine-") ? "engine" : "chat";
         const projectId = c.project_id ?? c.projectId ?? null;
+        const chatPayload = cleanFirestorePayload({
+          id: docId,
+          user_id: activeUid,
+          userId: activeUid,
+          title: String(c.title || "New chat").slice(0, 200),
+          chat_type: chatType,
+          chatType,
+          is_saved: Boolean(c.is_saved ?? c.isSaved ?? false),
+          isSaved: Boolean(c.is_saved ?? c.isSaved ?? false),
+          project_id: projectId ? sanitizeDocId(String(projectId)) : null,
+          projectId: projectId ? sanitizeDocId(String(projectId)) : null,
+          created_at: created,
+          createdAt: created,
+          updated_at: updated,
+          updatedAt: updated,
+        });
+        void syncDocToServerApi("chats", docId, chatPayload);
+        if (isClientFirestoreQuotaExceeded()) {
+          summary.chats += 1;
+          continue;
+        }
         try {
-          await setDoc(
-            doc(db, "chats", docId),
-            cleanFirestorePayload({
-              user_id: activeUid,
-              userId: activeUid,
-              title: String(c.title || "New chat").slice(0, 200),
-              chat_type: chatType,
-              chatType,
-              is_saved: Boolean(c.is_saved ?? c.isSaved ?? false),
-              isSaved: Boolean(c.is_saved ?? c.isSaved ?? false),
-              project_id: projectId ? sanitizeDocId(String(projectId)) : null,
-              projectId: projectId ? sanitizeDocId(String(projectId)) : null,
-              created_at: created,
-              createdAt: created,
-              updated_at: updated,
-              updatedAt: updated,
-            }),
-            { merge: true },
-          );
+          await setDoc(doc(db, "chats", docId), chatPayload, { merge: true });
           summary.chats += 1;
         } catch (err) {
-          try {
-            handleFirestoreError(err, OperationType.WRITE, `chats/${docId}`);
-          } catch {}
+          if (isFirestoreQuotaError(err)) {
+            tripClientFirestoreQuota();
+            summary.chats += 1;
+          } else {
+            try {
+              handleFirestoreError(err, OperationType.WRITE, `chats/${docId}`);
+            } catch {}
+          }
         }
       }
 
@@ -1559,39 +1809,54 @@ export async function migrateLocalDataToCloud(
         seenMsgIds.add(docId);
         const targetChatId = sanitizeDocId(String(m.chat_id || m.chatId));
         const created = String(m.created_at || m.createdAt || now).slice(0, 64);
+        const msgPayload = cleanFirestorePayload({
+          id: docId,
+          user_id: activeUid,
+          userId: activeUid,
+          chat_id: targetChatId,
+          chatId: targetChatId,
+          role: m.role === "assistant" ? "assistant" : "user",
+          content: String(m.content ?? "").slice(0, 800_000),
+          ...(typeof m.reasoning === "string" ? { reasoning: m.reasoning.slice(0, 400_000) } : {}),
+          ...(Array.isArray(m.artifacts) ? { artifacts: m.artifacts.slice(0, 50) } : {}),
+          ...(Array.isArray(m.images) ? { images: m.images.slice(0, 20) } : {}),
+          ...(Array.isArray(m.webImages ?? m.web_images) ? { web_images: (m.webImages ?? m.web_images).slice(0, 20) } : {}),
+          ...(Array.isArray(m.calendarEvents ?? m.calendar_events) ? { calendar_events: (m.calendarEvents ?? m.calendar_events).slice(0, 20) } : {}),
+          ...(Array.isArray(m.taskEvents ?? m.task_events) ? { task_events: (m.taskEvents ?? m.task_events).slice(0, 20) } : {}),
+          ...(Array.isArray(m.gmailEvents ?? m.gmail_events) ? { gmail_events: (m.gmailEvents ?? m.gmail_events).slice(0, 20) } : {}),
+          ...(Array.isArray(m.refusals) ? { refusals: m.refusals.slice(0, 20) } : {}),
+          ...(Array.isArray(m.tabTransitions ?? m.tab_transitions) ? { tab_transitions: (m.tabTransitions ?? m.tab_transitions).slice(0, 20) } : {}),
+          ...(m.memorySaved || m.memory_saved ? { memory_saved: true, memorySaved: true } : {}),
+          ...(Array.isArray(m.variants) ? { variants: m.variants.slice(0, 30) } : {}),
+          ...(typeof (m.active_variant_index ?? m.activeVariantIndex) === "number"
+            ? {
+                active_variant_index: m.active_variant_index ?? m.activeVariantIndex,
+                activeVariantIndex: m.active_variant_index ?? m.activeVariantIndex,
+              }
+            : {}),
+          position: typeof m.position === "number" ? m.position : 0,
+          created_at: created,
+          createdAt: created,
+          updated_at: created,
+          updatedAt: created,
+        });
+        void syncDocToServerApi("chat_messages", docId, msgPayload);
+        if (isClientFirestoreQuotaExceeded()) {
+          summary.messages += 1;
+          continue;
+        }
         try {
-          await setDoc(
-            doc(db, "chat_messages", docId),
-            cleanFirestorePayload({
-              user_id: activeUid,
-              userId: activeUid,
-              chat_id: targetChatId,
-              chatId: targetChatId,
-              role: m.role === "assistant" ? "assistant" : "user",
-              content: String(m.content ?? "").slice(0, 800_000),
-              ...(typeof m.reasoning === "string" ? { reasoning: m.reasoning.slice(0, 400_000) } : {}),
-              ...(Array.isArray(m.artifacts) ? { artifacts: m.artifacts.slice(0, 50) } : {}),
-              ...(Array.isArray(m.images) ? { images: m.images.slice(0, 20) } : {}),
-              ...(Array.isArray(m.webImages ?? m.web_images) ? { web_images: (m.webImages ?? m.web_images).slice(0, 20) } : {}),
-              ...(Array.isArray(m.calendarEvents ?? m.calendar_events) ? { calendar_events: (m.calendarEvents ?? m.calendar_events).slice(0, 20) } : {}),
-              ...(Array.isArray(m.taskEvents ?? m.task_events) ? { task_events: (m.taskEvents ?? m.task_events).slice(0, 20) } : {}),
-              ...(Array.isArray(m.gmailEvents ?? m.gmail_events) ? { gmail_events: (m.gmailEvents ?? m.gmail_events).slice(0, 20) } : {}),
-              ...(Array.isArray(m.refusals) ? { refusals: m.refusals.slice(0, 20) } : {}),
-              ...(Array.isArray(m.tabTransitions ?? m.tab_transitions) ? { tab_transitions: (m.tabTransitions ?? m.tab_transitions).slice(0, 20) } : {}),
-              ...(m.memorySaved || m.memory_saved ? { memory_saved: true, memorySaved: true } : {}),
-              position: typeof m.position === "number" ? m.position : 0,
-              created_at: created,
-              createdAt: created,
-              updated_at: created,
-              updatedAt: created,
-            }),
-            { merge: true },
-          );
+          await setDoc(doc(db, "chat_messages", docId), msgPayload, { merge: true });
           summary.messages += 1;
         } catch (err) {
-          try {
-            handleFirestoreError(err, OperationType.WRITE, `chat_messages/${docId}`);
-          } catch {}
+          if (isFirestoreQuotaError(err)) {
+            tripClientFirestoreQuota();
+            summary.messages += 1;
+          } else {
+            try {
+              handleFirestoreError(err, OperationType.WRITE, `chat_messages/${docId}`);
+            } catch {}
+          }
         }
       }
 

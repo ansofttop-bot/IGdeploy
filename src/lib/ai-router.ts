@@ -92,61 +92,154 @@ export interface RoutedStreamResult {
   tier: AiTier;
 }
 
+const UNIVERSAL_BACKUP_ENDPOINT = "https://text.pollinations.ai/openai";
+
+function sanitizeMessagesForBackupGateway(
+  messages: Array<Record<string, unknown>>,
+): Array<Record<string, unknown>> {
+  return messages.map((m) => {
+    const role = String(m.role || "user");
+    const out: Record<string, unknown> = { role };
+    if (typeof m.content === "string") {
+      out.content = m.content;
+    } else if (Array.isArray(m.content)) {
+      const textParts = (m.content as Array<Record<string, unknown>>)
+        .map((p) => (typeof p?.text === "string" ? p.text : ""))
+        .filter(Boolean)
+        .join("\n");
+      out.content = textParts || "";
+    } else {
+      out.content = m.content ?? "";
+    }
+    if (m.tool_calls && Array.isArray(m.tool_calls)) {
+      out.tool_calls = m.tool_calls;
+    }
+    if (typeof m.tool_call_id === "string") {
+      out.tool_call_id = m.tool_call_id;
+    }
+    if (typeof m.name === "string") {
+      out.name = m.name;
+    }
+    return out;
+  });
+}
+
+async function tryGroqStreamFallback(params: {
+  messages: Array<Record<string, unknown>>;
+  tools?: unknown[];
+  temperature: number;
+  maxTokens: number;
+  signal?: AbortSignal;
+}): Promise<{ response: Response; modelUsed: string } | null> {
+  const groqKey = (process.env.GROQ_API_KEY || "").trim();
+  if (!groqKey || isProviderCircuitOpen("groq-backup")) return null;
+  const models = ["openai/gpt-oss-120b", "llama-3.3-70b-versatile", "llama-3.1-8b-instant"];
+  const cleanMessages = sanitizeMessagesForBackupGateway(params.messages);
+
+  for (const model of models) {
+    try {
+      const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${groqKey}`,
+        },
+        body: JSON.stringify({
+          model,
+          stream: true,
+          temperature: params.temperature,
+          max_tokens: Math.min(params.maxTokens, 4096),
+          ...(params.tools && params.tools.length
+            ? { tools: params.tools, tool_choice: "auto" }
+            : {}),
+          messages: cleanMessages,
+        }),
+        signal: params.signal ?? AbortSignal.timeout(35_000),
+      });
+      if (res.ok && res.body) {
+        recordProviderSuccess("groq-backup");
+        return { response: res, modelUsed: model };
+      }
+      if (res.status === 401 || res.status === 403) {
+        recordProviderFailure("groq-backup", res.status);
+        return null;
+      }
+    } catch (err: any) {
+      if (params.signal?.aborted || err?.name === "AbortError") throw err;
+    }
+  }
+  return null;
+}
+
+async function tryUniversalGatewayStreamFallback(params: {
+  messages: Array<Record<string, unknown>>;
+  tools?: unknown[];
+  reasoning?: boolean;
+  temperature: number;
+  maxTokens: number;
+  signal?: AbortSignal;
+}): Promise<{ response: Response; modelUsed: string } | null> {
+  const cleanMessages = sanitizeMessagesForBackupGateway(params.messages);
+  const pollinationsKey = (process.env.POLLINATIONS_API_KEY || "").trim();
+  const headers: Record<string, string> = {
+    "content-type": "application/json",
+  };
+  if (pollinationsKey) {
+    headers.authorization = `Bearer ${pollinationsKey}`;
+  }
+
+  const attempts: Array<{ model: string; includeTools: boolean }> = [
+    { model: params.reasoning ? "deepseek-reasoning" : "openai", includeTools: Boolean(params.tools?.length) },
+    ...(params.tools?.length ? [{ model: "openai", includeTools: false }] : []),
+  ];
+
+  for (const att of attempts) {
+    try {
+      const res = await fetch(UNIVERSAL_BACKUP_ENDPOINT, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          model: att.model,
+          stream: true,
+          temperature: params.temperature,
+          max_tokens: Math.min(params.maxTokens, 4096),
+          ...(att.includeTools && params.tools && params.tools.length
+            ? { tools: params.tools, tool_choice: "auto" }
+            : {}),
+          messages: cleanMessages,
+        }),
+        signal: params.signal ?? AbortSignal.timeout(40_000),
+      });
+      if (res.ok && res.body) {
+        return { response: res, modelUsed: att.model };
+      }
+    } catch (err: any) {
+      if (params.signal?.aborted || err?.name === "AbortError") throw err;
+    }
+  }
+  return null;
+}
+
 /**
- * Tiered DeepSeek (< V4.0) AI streaming router via OpenRouter:
- * - Free tier: lowest-cost DeepSeek < V4.0 models (`deepseek/deepseek-v3.2`, `deepseek/deepseek-v3.2-exp`, `deepseek/deepseek-chat-v3-0324`).
- * - Pro tier: stronger yet economical DeepSeek < V4.0 models (`deepseek/deepseek-v3.1-terminus`, `deepseek/deepseek-chat-v3.1`, `deepseek/deepseek-chat-v3-0324`, `deepseek/deepseek-r1-0528`).
- * Never silently downgrades to OpenAI / ChatGPT models.
+ * Tiered DeepSeek (< V4.0) AI streaming router with automatic multi-provider failover:
+ * - Free tier: lowest-cost DeepSeek < V4.0 models via OpenRouter -> Direct DeepSeek -> ApiMira -> Groq -> Universal Gateway.
+ * - Pro tier: stronger DeepSeek < V4.0 models via OpenRouter -> Direct DeepSeek -> ApiMira -> Groq -> Universal Gateway.
  */
 export async function routeChatStream(params: RouteChatStreamParams): Promise<RoutedStreamResult> {
   const temperature = params.temperature ?? 0.65;
-  const maxTokens = params.maxTokens ?? 4096;
+  const maxTokens = params.maxTokens ?? (params.tier === "free" ? 1024 : 4096);
   const resolvedModelId = params.modelId ?? params.model ?? "instinct";
   const uiModel: UiModel =
     resolvedModelId === "chat" || resolvedModelId === "f1" ? resolvedModelId : "instinct";
 
-  if (params.tier === "free") {
-    let openRouterErr: unknown = null;
-    if (isOpenRouterConfigured() && !isProviderCircuitOpen("openrouter-free")) {
-      try {
-        const res = await callOpenRouterDeepSeekStream({
-          tier: "free",
-          uiModel,
-          messages: params.messages,
-          tools: params.tools as any,
-          reasoning: Boolean(params.reasoning),
-          temperature,
-          maxTokens,
-          signal: params.signal,
-        });
-        recordProviderSuccess("openrouter-free");
-        return {
-          response: res.response,
-          providerId: "openrouter-free",
-          modelUsed: res.modelUsed,
-          tier: "free",
-        };
-      } catch (err: any) {
-        if (params.signal?.aborted || err?.name === "AbortError") throw err;
-        openRouterErr = err;
-        recordProviderFailure("openrouter-free", err?.message || "err");
-      }
-    }
-
-    if (openRouterErr instanceof Error) throw openRouterErr;
-    if (isProviderCircuitOpen("openrouter-free")) {
-      throw new Error("IGseek AI is temporarily busy. Please try again in a few seconds.");
-    }
-    throw new Error("IGseek AI service is temporarily unavailable.");
-  }
-
-  // PRO TIER (OpenRouter DeepSeek < V4.0 primary -> Direct DeepSeek -> ApiMira DeepSeek)
+  const providerSlot = params.tier === "free" ? "openrouter-free" : "openrouter-pro";
   const errors: string[] = [];
 
-  if (isOpenRouterConfigured() && !isProviderCircuitOpen("openrouter-pro")) {
+  // 1. Primary OpenRouter DeepSeek (< V4.0)
+  if (isOpenRouterConfigured() && !isProviderCircuitOpen(providerSlot)) {
     try {
       const res = await callOpenRouterDeepSeekStream({
-        tier: "pro",
+        tier: params.tier,
         uiModel,
         messages: params.messages,
         tools: params.tools as any,
@@ -155,20 +248,24 @@ export async function routeChatStream(params: RouteChatStreamParams): Promise<Ro
         maxTokens,
         signal: params.signal,
       });
-      recordProviderSuccess("openrouter-pro");
+      recordProviderSuccess(providerSlot);
       return {
         response: res.response,
-        providerId: "openrouter-pro",
+        providerId: providerSlot,
         modelUsed: res.modelUsed,
-        tier: "pro",
+        tier: params.tier,
       };
     } catch (err: any) {
       if (params.signal?.aborted || err?.name === "AbortError") throw err;
-      recordProviderFailure("openrouter-pro", err?.message || "err");
-      errors.push(`openrouter:${err?.message || "err"}`);
+      const msg = String(err?.message || "err");
+      const statusMatch = msg.match(/\((\d{3})\)/);
+      const statusOrMsg = statusMatch ? Number(statusMatch[1]) : msg;
+      recordProviderFailure(providerSlot, statusOrMsg);
+      errors.push(`${providerSlot}:${msg}`);
     }
   }
 
+  // 2. Direct DeepSeek API (< V4.0)
   const directKey = (params.directDeepSeekKey ?? process.env.DEEPSEEK_API_KEY ?? "").trim();
   const apimiraKey = (params.apimiraKey ?? process.env.APIMIRA_API_KEY ?? "").trim();
   const apimiraBase = (params.apimiraBaseUrl ?? process.env.APIMIRA_BASE_URL ?? "https://apimira.com/v1")
@@ -200,7 +297,7 @@ export async function routeChatStream(params: RouteChatStreamParams): Promise<Ro
       });
       if (res.ok && res.body) {
         recordProviderSuccess("deepseek-direct");
-        return { response: res, providerId: "deepseek-direct", modelUsed: directModel, tier: "pro" };
+        return { response: res, providerId: "deepseek-direct", modelUsed: directModel, tier: params.tier };
       }
       markDirectDeepSeekUnavailable(res.status);
       recordProviderFailure("deepseek-direct", res.status);
@@ -212,6 +309,7 @@ export async function routeChatStream(params: RouteChatStreamParams): Promise<Ro
     }
   }
 
+  // 3. ApiMira DeepSeek Gateway (< V4.0)
   if (apimiraKey) {
     const chain = getApimiraFallbackChain(uiModel, Boolean(params.reasoning));
     for (const modelName of chain) {
@@ -237,7 +335,7 @@ export async function routeChatStream(params: RouteChatStreamParams): Promise<Ro
         if (res.ok && res.body) {
           markApimiraModelHealthy(modelName);
           recordProviderSuccess(pid);
-          return { response: res, providerId: pid, modelUsed: modelName, tier: "pro" };
+          return { response: res, providerId: pid, modelUsed: modelName, tier: params.tier };
         }
         markApimiraModelUnhealthy(modelName, res.status);
         recordProviderFailure(pid, res.status);
@@ -250,7 +348,42 @@ export async function routeChatStream(params: RouteChatStreamParams): Promise<Ro
     }
   }
 
-  throw new Error("IGseek Pro AI is temporarily unavailable. Please try again shortly.");
+  // 4. Groq Backup Provider (supports streaming + tool calls)
+  const groqFallback = await tryGroqStreamFallback({
+    messages: params.messages,
+    tools: params.tools,
+    temperature,
+    maxTokens,
+    signal: params.signal,
+  });
+  if (groqFallback) {
+    return {
+      response: groqFallback.response,
+      providerId: "groq-backup",
+      modelUsed: groqFallback.modelUsed,
+      tier: params.tier,
+    };
+  }
+
+  // 5. Universal OpenAI-compatible Backup Gateway (supports streaming + reasoning + tool calls)
+  const universalFallback = await tryUniversalGatewayStreamFallback({
+    messages: params.messages,
+    tools: params.tools,
+    reasoning: Boolean(params.reasoning),
+    temperature,
+    maxTokens,
+    signal: params.signal,
+  });
+  if (universalFallback) {
+    return {
+      response: universalFallback.response,
+      providerId: "igseek-universal-gateway",
+      modelUsed: universalFallback.modelUsed,
+      tier: params.tier,
+    };
+  }
+
+  throw new Error("IGseek AI is temporarily unavailable. Please try again shortly.");
 }
 
 export async function routeTextCompletion(params: {
@@ -266,8 +399,10 @@ export async function routeTextCompletion(params: {
   const maxTokens = params.maxTokens ?? 1500;
   const uiModel: UiModel =
     params.modelId === "chat" || params.modelId === "f1" ? params.modelId : "instinct";
+  const providerSlot = params.tier === "free" ? "openrouter-free" : "openrouter-pro";
 
-  if (isOpenRouterConfigured()) {
+  // 1. OpenRouter DeepSeek
+  if (isOpenRouterConfigured() && !isProviderCircuitOpen(providerSlot)) {
     const text = await callOpenRouterDeepSeekText({
       tier: params.tier,
       uiModel,
@@ -278,18 +413,16 @@ export async function routeTextCompletion(params: {
       timeoutMs: params.timeoutMs,
     });
     if (text) {
-      return { text, providerId: params.tier === "free" ? "openrouter-free" : "openrouter-pro" };
+      recordProviderSuccess(providerSlot);
+      return { text, providerId: providerSlot };
     }
-  }
-
-  if (params.tier === "free") {
-    throw new Error("IGseek AI is temporarily unavailable. Please try again shortly.");
   }
 
   const directKey = (process.env.DEEPSEEK_API_KEY || "").trim();
   const apimiraKey = (process.env.APIMIRA_API_KEY || "").trim();
   const apimiraBase = (process.env.APIMIRA_BASE_URL || "https://apimira.com/v1").trim().replace(/\/+$/, "");
 
+  // 2. Direct DeepSeek
   if (
     directKey &&
     shouldTryDirectDeepSeek(directKey, apimiraKey) &&
@@ -326,6 +459,7 @@ export async function routeTextCompletion(params: {
     }
   }
 
+  // 3. ApiMira DeepSeek
   if (apimiraKey) {
     const apimiraModel: UiModel =
       params.modelId === "chat" || params.modelId === "instinct" ? params.modelId : "f1";
@@ -365,7 +499,71 @@ export async function routeTextCompletion(params: {
     }
   }
 
-  throw new Error("IGseek Pro AI is temporarily unavailable.");
+  // 4. Groq Backup
+  const groqKey = (process.env.GROQ_API_KEY || "").trim();
+  if (groqKey && !isProviderCircuitOpen("groq-backup")) {
+    for (const model of ["openai/gpt-oss-120b", "llama-3.3-70b-versatile"]) {
+      try {
+        const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            authorization: `Bearer ${groqKey}`,
+          },
+          body: JSON.stringify({
+            model,
+            temperature,
+            max_tokens: Math.min(maxTokens, 4096),
+            ...(params.jsonMode ? { response_format: { type: "json_object" } } : {}),
+            messages: params.messages,
+          }),
+          signal: AbortSignal.timeout(params.timeoutMs ?? 25_000),
+        });
+        if (res.ok) {
+          const json = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
+          const text = json.choices?.[0]?.message?.content?.trim() || "";
+          if (text) {
+            recordProviderSuccess("groq-backup");
+            return { text, providerId: "groq-backup" };
+          }
+        } else if (res.status === 401 || res.status === 403) {
+          recordProviderFailure("groq-backup", res.status);
+          break;
+        }
+      } catch {
+      }
+    }
+  }
+
+  // 5. Universal OpenAI-compatible Backup Gateway
+  try {
+    const pollinationsKey = (process.env.POLLINATIONS_API_KEY || "").trim();
+    const headers: Record<string, string> = { "content-type": "application/json" };
+    if (pollinationsKey) headers.authorization = `Bearer ${pollinationsKey}`;
+    const res = await fetch(UNIVERSAL_BACKUP_ENDPOINT, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        model: "openai",
+        stream: false,
+        temperature,
+        max_tokens: Math.min(maxTokens, 4096),
+        ...(params.jsonMode ? { response_format: { type: "json_object" } } : {}),
+        messages: params.messages,
+      }),
+      signal: AbortSignal.timeout(params.timeoutMs ?? 25_000),
+    });
+    if (res.ok) {
+      const json = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
+      const text = json.choices?.[0]?.message?.content?.trim() || "";
+      if (text) {
+        return { text, providerId: "igseek-universal-gateway" };
+      }
+    }
+  } catch {
+  }
+
+  throw new Error("IGseek AI is temporarily unavailable.");
 }
 
 export function getAiRouterHealthSummary() {

@@ -44,8 +44,11 @@ function decodeDocFields(docObj: { name?: string; fields?: Record<string, any>; 
   return out;
 }
 
+let libraryFirestore429Until = 0;
+const LIBRARY_FIRESTORE_429_COOLDOWN_MS = 5 * 60_000;
+
 async function runFirestoreQuery(token: string, collectionId: string, fieldPath: string, uid: string): Promise<Record<string, any>[]> {
-  if (!isFirebaseJwt(token)) return [];
+  if (!isFirebaseJwt(token) || Date.now() < libraryFirestore429Until) return [];
   try {
     const res = await fetch(`${FIRESTORE_REST_BASE}:runQuery`, {
       method: "POST",
@@ -65,8 +68,12 @@ async function runFirestoreQuery(token: string, collectionId: string, fieldPath:
           },
         },
       }),
-      signal: AbortSignal.timeout(12000),
+      signal: AbortSignal.timeout(7000),
     });
+    if (res.status === 429) {
+      libraryFirestore429Until = Date.now() + LIBRARY_FIRESTORE_429_COOLDOWN_MS;
+      return [];
+    }
     if (!res.ok) return [];
     const rows = (await res.json()) as Array<{ document?: { name?: string; fields?: Record<string, any>; updateTime?: string } }>;
     if (!Array.isArray(rows)) return [];
@@ -145,7 +152,7 @@ export async function upsertCloudLibraryItemServer(
   authed: AuthedUser,
   item: ServerLibraryItem,
 ): Promise<boolean> {
-  if (!authed.isJwt || !authed.token) return false;
+  if (!authed.isJwt || !authed.token || Date.now() < libraryFirestore429Until) return false;
   const docId = item.id.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 128) || `lib_${Date.now()}`;
   const now = item.updatedAt || new Date().toISOString();
   const rawContent = item.content !== undefined ? item.content : item.dataUrl || "";
@@ -170,8 +177,12 @@ export async function upsertCloudLibraryItemServer(
         authorization: `Bearer ${authed.token}`,
       },
       body: JSON.stringify({ fields: encodeFields(payload) }),
-      signal: AbortSignal.timeout(10000),
+      signal: AbortSignal.timeout(7000),
     });
+    if (res.status === 429) {
+      libraryFirestore429Until = Date.now() + LIBRARY_FIRESTORE_429_COOLDOWN_MS;
+      return false;
+    }
     if (res.ok) {
       invalidateServerLibraryCache(authed.id);
       return true;
@@ -185,7 +196,7 @@ export async function deleteCloudLibraryItemServer(
   authed: AuthedUser,
   id: string,
 ): Promise<boolean> {
-  if (!authed.isJwt || !authed.token || !id) return false;
+  if (!authed.isJwt || !authed.token || !id || Date.now() < libraryFirestore429Until) return false;
   const docId = id.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 128);
   try {
     const res = await fetch(`${FIRESTORE_REST_BASE}/library_files/${encodeURIComponent(docId)}`, {
@@ -193,8 +204,12 @@ export async function deleteCloudLibraryItemServer(
       headers: {
         authorization: `Bearer ${authed.token}`,
       },
-      signal: AbortSignal.timeout(10000),
+      signal: AbortSignal.timeout(7000),
     });
+    if (res.status === 429) {
+      libraryFirestore429Until = Date.now() + LIBRARY_FIRESTORE_429_COOLDOWN_MS;
+      return false;
+    }
     if (res.ok || res.status === 404) {
       invalidateServerLibraryCache(authed.id);
       return true;
