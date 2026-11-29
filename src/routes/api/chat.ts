@@ -1138,12 +1138,12 @@ export async function handleChatPost(request: Request): Promise<Response> {
               : lastUserMessage;
 
             const wantsImageGen =
-              /(нарисуй|сгенерируй|нарисовать|сгенерировать|создай.{0,28}(картин|изображ|фото|арт|открыт|лого|аватар|постер|обложк|иллюстр|баннер|рисун)|сделай.{0,24}(картин|изображ|фото|арт|открыт|лого|аватар|постер|обложк|иллюстр)|картинк|изображен|открытк|иллюстрац|рисунок|draw\b|generate.{0,16}(image|pic|photo|art|logo)|create.{0,16}(image|picture|photo|art|logo|poster|illustration))/i.test(
+              /(нарисуй|сгенерируй|нарисовать|сгенерировать|сфоткай|создай.{0,28}(картин|изображ|фото|фотк|арт|открыт|лого|аватар|постер|обложк|иллюстр|баннер|рисун)|сделай.{0,24}(картин|изображ|фото|фотк|арт|открыт|лого|аватар|постер|обложк|иллюстр)|скинь.{0,18}(фото|фотк|картин|арт)|пришли.{0,18}(фото|фотк|картин|арт)|отправь.{0,18}(фото|фотк|картин|арт)|покажи.{0,18}фотк|картинк|изображен|фотк[уаи]|открытк|иллюстрац|рисунок|draw\b|generate.{0,20}(image|pic|photo|art|logo)|create.{0,20}(image|picture|photo|art|logo|poster|illustration))/i.test(
                 intentProbeText,
               );
             const wantsImageEdit =
               hasEditableImageContext &&
-              /(отредактир|измени|поменяй|перекрас|убери|удали|добав|замен|отретуш|улучш|сделай.{0,24}(фон|цвет|стил|темн|светл|размыт|ч[её]рно|красн|син|другой)|перерисуй|дорисуй|edit|modify|change|remove|add|replace|restyle|retouch|background|photoshop|в стиле|на фото|эту картин|это фото|изображен)/i.test(
+              /(отредактир|измени|поменяй|перекрас|убери|удали|добав|замен|отретуш|улучш|сделай.{0,24}(фон|цвет|стил|темн|светл|размыт|ч[её]рно|красн|син|другой)|перерисуй|дорисуй|референс|по фото|по референсу|edit|modify|change|remove|add|replace|restyle|retouch|background|photoshop|в стиле|на фото|эту картин|это фото|изображен)/i.test(
                 intentProbeText,
               );
             const wantsWebImage =
@@ -1440,8 +1440,8 @@ ${memories
                     ? [FILE_TRANSLATOR_TOOL]
                     : []),
                   ARTIFACT_TOOL,
-                  ...(wantsImageGen ? [IMAGE_TOOL] : []),
-                  ...(wantsImageEdit || (hasEditableImageContext && wantsImageGen) ? [EDIT_IMAGE_TOOL] : []),
+                  IMAGE_TOOL,
+                  ...(hasEditableImageContext || wantsImageEdit || wantsImageGen ? [EDIT_IMAGE_TOOL] : []),
                   ...(wantsWebImage ? [WEB_IMAGE_TOOL] : []),
                   CALENDAR_TOOL,
                   TASKS_TOOL,
@@ -1511,15 +1511,16 @@ Use this exact clock for ALL scheduled push notifications (send_push_notificatio
 
             const capabilities =
               activeTools.length > 0
-                ? `\n\nAutonomous tool rules (${gmailStatusInfo}):
+                ? `\n\nCRITICAL TOOL EXECUTION RULES (${gmailStatusInfo}):
+YOU HAVE ACTIVE BUILT-IN TOOLS IN THIS CHAT. Whenever the user asks for an image/photo, push notification/reminder/timer, memory save/lookup, library file, email, calendar event, task, or code artifact, YOU MUST CALL THE CORRESPONDING TOOL FUNCTION IMMEDIATELY via tool_calls. NEVER say "in this chat I cannot send push notifications" or "I cannot generate photos/images".
+- Push Notifications & Reminders: ALWAYS call send_push_notification whenever the user asks to send a push notification ("отправь пуш", "тестовый пуш", "пришли уведомление") or set a reminder/timer ("напомни в 18:30", "напомни через 10 минут", "поставь таймер") — it dispatches a real immediate or scheduled push notification on their device (Web/PWA & Android AlarmManager).
+- Photo & Image Generation / Editing: ALWAYS call generate_image to generate any requested photo, picture, art, or illustration; call edit_image whenever asked to modify/edit/restyle an attached or previously generated image (${isProUser ? "Pro tier: native reference-image editing model enabled" : "Free tier: fast text-to-image model; mention Pro unlocks reference-image conditioning when user asks to edit a photo"}); call find_web_image ONLY when asked how a real-world object looks ("покажи реальное фото", "как выглядит").
 - Files/Docs: call translate_file_with_deepseek for Word/PPT/Excel/PDF/.d/archive/binary interpretation; call search_and_read_library for files stored in Library.
 - Memory: call manage_memory (save/update/delete) when asked to remember/forget or given durable personal facts (for Library files: search_and_read_library first, then manage_memory with library_id/library_filename); call search_and_read_memory for contacts ("мама", "босс") or saved docs.
-- Email: call manage_gmail autonomously; supports attachments from library (search_and_read_library + library_id), generated_image (generate_image first), user_upload, or memory (memory_id).
-- Images: analyze attached images directly; call edit_image whenever asked to modify/add/remove/restyle an attached or previously generated image (${isProUser ? "Pro tier: native reference-image model enabled" : "Free tier: fast text-to-image model; mention Pro unlocks reference-image editing when user asks to edit a photo"}); call generate_image to create a new image from scratch; call find_web_image ONLY when asked how something real looks ("покажи фото", "как выглядит").
-- Productivity & Push Notifications: call send_push_notification whenever the user asks to remind them at a time or after a delay ("напомни в 18:30", "напомни через 10 минут", "поставь таймер") — it dispatches a real immediate or scheduled push notification on their device (Web/PWA & Android AlarmManager); call manage_calendar_event for calendar events, manage_google_task for tasks, create_artifact for substantial code/docs${effectiveWebSearch ? ", web_search for live/current info (cite sources)" : ""}.
-- Google Workspace honesty: manage_calendar_event, manage_google_task, and manage_gmail create an interactive confirmation card in the UI. NEVER claim the email is already sent or the event/task is already saved in Google — tell the user to click the Confirm button on the card (and sign in to Google if prompted).
-- Boundaries & Tabs: call refuse_unsupported_request immediately for impossible actions (calls, SMS, banking, physical acts, live hacking); call suggest_tab_transition ONLY for full-stack/IDE live preview ('engine'), GitHub/CI-CD/terminal ('flow'), or opening Library UI ('library' — NOT when asked to read/remember/email a Library file).
-- Never print raw tool markup; after tools, confirm briefly without repeating full payloads.`
+- Email, Calendar & Tasks: call manage_gmail, manage_calendar_event, or manage_google_task autonomously; they create an interactive confirmation card in the UI. NEVER claim the email is already sent or the event/task is already saved in Google — tell the user to click Confirm on the card.
+- Artifacts & Search: call create_artifact for substantial code/docs${effectiveWebSearch ? ", web_search for live/current info (cite sources)" : ""}.
+- Boundaries & Tabs: call refuse_unsupported_request ONLY for truly impossible external actions (phone calls, SMS, banking transfers, physical acts); NEVER refuse push notifications, image generation, memory, library, or Google Workspace tools! Call suggest_tab_transition ONLY for full-stack/IDE live preview ('engine'), GitHub/CI-CD/terminal ('flow'), or opening Library UI ('library').
+- Never print raw tool markup; after tools execute, confirm briefly without repeating full payloads.`
                 : "";
             const effectiveSystemCore = buildEffectiveWorkspacePrompt(
               parsed.agent as AgentId,
@@ -3351,6 +3352,82 @@ Use this exact clock for ALL scheduled push notifications (send_push_notificatio
                 }
               }
 
+              let imageDispatchedInTool = Boolean(
+                lastGeneratedImageState && lastGeneratedImageState.sameTurn,
+              );
+              const explicitImageIntent =
+                !isEngineRequest &&
+                !imageDispatchedInTool &&
+                !wantsWebImage &&
+                (wantsImageEdit ||
+                  /(нарисуй|сгенерируй|нарисовать|сгенерировать|сфоткай|создай.{0,28}(картин|изображ|фото|фотк|арт|открыт|лого|аватар|постер|обложк|иллюстр|баннер|рисун)|сделай.{0,24}(картин|изображ|фото|фотк|арт|открыт|лого|аватар|постер|обложк|иллюстр)|скинь.{0,18}(фото|фотк|картин|арт)|пришли.{0,18}(фото|фотк|картин|арт)|отправь.{0,18}(фото|фотк|картин|арт)|draw\b|generate.{0,20}(image|pic|photo|art|logo)|create.{0,20}(image|picture|photo|art|logo|poster|illustration))/i.test(
+                    lastUserMessage,
+                  ));
+
+              if (explicitImageIntent && lastUserMessage) {
+                if (!isProUser && freeImageUsed >= FREE_IMAGE_DAILY_LIMIT) {
+                  send(
+                    "image_limit",
+                    JSON.stringify({
+                      scope: "image",
+                      used: FREE_IMAGE_DAILY_LIMIT,
+                      limit: FREE_IMAGE_DAILY_LIMIT,
+                      resetAt: freeImageResetAt,
+                    }),
+                  );
+                } else {
+                  try {
+                    const fallbackPrompt =
+                      lastUserMessage
+                        .replace(
+                          /^(пожалуйста[, ]*)?(нарисуй|сгенерируй|создай|сделай|скинь|пришли|отправь|покажи|отредактируй|измени|draw|generate|create)\s+(мне\s+)?(пожалуйста\s+)?(картинку|изображение|фотографию|фото|фотку|арт|иллюстрацию|рисунок|image|photo|picture)?\s*/i,
+                          "",
+                        )
+                        .trim() || lastUserMessage.trim();
+                    const imageTitle = fallbackPrompt.slice(0, 64) || "Generated image";
+                    send("image_start", JSON.stringify({ title: imageTitle, prompt: fallbackPrompt }));
+
+                    const sourceImages = collectLatestSourceImages(
+                      parsed.userAttachments,
+                      cleanMessages,
+                      lastGeneratedImageState,
+                    );
+                    const generated = await generateImageWithOpenRouter({
+                      prompt: fallbackPrompt,
+                      tier: isProUser ? "pro" : "free",
+                      referenceImages: isProUser ? sourceImages : [],
+                      mode: isProUser && sourceImages.length > 0 && wantsImageEdit ? "edit" : "generate",
+                      signal: streamAbort.signal,
+                    });
+                    lastGeneratedImageDataUrl = generated.dataUrl;
+                    const imageObj: GeneratedImage = {
+                      id: `img_auto_${Date.now().toString(36)}`,
+                      title: imageTitle,
+                      prompt: fallbackPrompt,
+                      dataUrl: generated.dataUrl,
+                    };
+                    send("image", JSON.stringify(imageObj));
+                    if (/не могу|не умею|cannot|can't|недоступн/i.test(finalAssistantText)) {
+                      const correction = `\n\n✅ Изображение «${imageTitle}» сгенерировано.`;
+                      finalAssistantText += correction;
+                      send("delta", JSON.stringify(correction));
+                    }
+                  } catch (autoImgErr) {
+                    if (!streamAbort.signal.aborted && (autoImgErr as Error)?.name !== "AbortError") {
+                      send(
+                        "image_error",
+                        JSON.stringify({
+                          message: sanitizeErrorForUser(
+                            (autoImgErr as Error)?.message,
+                            "IGseek image generation failed.",
+                          ),
+                        }),
+                      );
+                    }
+                  }
+                }
+              }
+
               if (!notificationDispatchedInTool && wantsNotification && lastUserMessage) {
                 const rawMsg = lastUserMessage.trim();
                 let parsedDelaySec: number | undefined;
@@ -3381,7 +3458,7 @@ Use this exact clock for ALL scheduled push notifications (send_push_notificatio
 
                 const isExplicitPushOrTimer =
                   parsedDelaySec !== undefined ||
-                  /(отправ.{0,24}(пуш|push|уведомл)|пришли.{0,24}(пуш|push|уведомл)|напомни\s+мне|поставь\s+(таймер|напоминан|будильник)|send.{0,20}(push|notification)|remind\s+me)/i.test(
+                  /(отправ.{0,24}(пуш|push|уведомл)|пришли.{0,24}(пуш|push|уведомл)|сделай.{0,20}(пуш|push|уведомл)|тестов.{0,16}(пуш|push|уведомл)|провер.{0,16}(пуш|push|уведомл)|пуш[- ]?уведомл|напомни|поставь\s+(таймер|напоминан|будильник)|send.{0,20}(push|notification)|remind\s+me)/i.test(
                     rawMsg,
                   );
 
@@ -3389,12 +3466,11 @@ Use this exact clock for ALL scheduled push notifications (send_push_notificatio
                   const cleanedBody =
                     rawMsg
                       .replace(
-                        /^(пожалуйста[, ]*)?(отправь|пришли|сделай|создай|поставь|напомни|send|schedule|set)\s+(мне\s+)?(пуш[- ]?уведомление|пуш|push[- ]?notification|push|уведомление|напоминание|таймер)?\s*(через\s+\d+\s*[а-яa-z]+|через\s+(минуту|полчаса|час)|in\s+\d+\s*[a-z]+)?\s*(что|о том что|про то что|с текстом|saying|to|about|:)?\s*/i,
+                        /^(пожалуйста[, ]*)?(отправь|пришли|сделай|создай|поставь|напомни|проверь|тест|send|schedule|set)\s+(мне\s+)?(тестовый\s+|тестовое\s+)?(пуш[- ]?уведомление|пуш|push[- ]?notification|push|уведомление|напоминание|таймер)?\s*(через\s+\d+\s*[а-яa-z]+|через\s+(минуту|полчаса|час)|in\s+\d+\s*[a-z]+)?\s*(что|о том что|про то что|с текстом|saying|to|about|:)?\s*/i,
                         "",
                       )
                       .trim() ||
-                    (finalAssistantText ? finalAssistantText.replace(/[#*_`~]/g, "").trim().slice(0, 180) : "") ||
-                    rawMsg.slice(0, 180);
+                    "Тестовое push-уведомление от IGseek";
 
                   const autoPayload = {
                     id: `notif_auto_${Date.now().toString(36)}`,
@@ -3406,6 +3482,13 @@ Use this exact clock for ALL scheduled push notifications (send_push_notificatio
                   };
                   send("notification_event", JSON.stringify(autoPayload));
                   notificationDispatchedInTool = true;
+                  if (/не могу|не умею|cannot|can't|недоступн/i.test(finalAssistantText)) {
+                    const correction = parsedDelaySec
+                      ? `\n\n✅ Напоминание запланировано через ${parsedDelaySec} сек.`
+                      : `\n\n✅ Push-уведомление отправлено на устройство.`;
+                    finalAssistantText += correction;
+                    send("delta", JSON.stringify(correction));
+                  }
                 }
               }
 

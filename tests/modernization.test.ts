@@ -223,7 +223,7 @@ test("Flow Sandbox: strips server secrets from env and blocks prefix-sibling pat
   assert.equal(isWithinDirectory("/tmp/ws-evil/file.txt", "/tmp/ws"), false);
 });
 
-test("AI Router & OpenRouter DeepSeek < V4.0: circuit breaker works, Free & Pro use distinct pre-V4.0 DeepSeek models", () => {
+test("AI Router & ApiMira DeepSeek: circuit breaker works, Free & Pro use distinct economical ApiMira DeepSeek models", () => {
   resetAiCircuitBreakers();
   recordProviderFailure("deepseek-direct", 402, 1000);
   assert.equal(isProviderCircuitOpen("deepseek-direct", 2000), true);
@@ -255,6 +255,10 @@ test("AI Router & OpenRouter DeepSeek < V4.0: circuit breaker works, Free & Pro 
     ...getOpenRouterFallbackChain("pro", "instinct", true),
   ];
 
+  assert.equal(OPENROUTER_FREE_INSTINCT, "deepseek/deepseek-v4-flash");
+  assert.equal(OPENROUTER_PRO_INSTINCT, "deepseek/deepseek-v4.1-flash");
+  assert.equal(OPENROUTER_PRO_CHAT, "deepseek/deepseek-v4.1-flash-1017");
+
   assert.notEqual(
     resolveOpenRouterModel("free", "instinct"),
     resolveOpenRouterModel("pro", "instinct"),
@@ -269,8 +273,7 @@ test("AI Router & OpenRouter DeepSeek < V4.0: circuit breaker works, Free & Pro 
   );
 
   for (const modelId of [...openRouterFreeModels, ...openRouterProModels]) {
-    assert.match(modelId, /^deepseek\//, `Expected OpenRouter deepseek/* model, got ${modelId}`);
-    assert.doesNotMatch(modelId, /v4/i, `OpenRouter DeepSeek model must be < V4.0, got ${modelId}`);
+    assert.match(modelId, /^deepseek\/deepseek-v4/, `Expected ApiMira deepseek/deepseek-v4* model, got ${modelId}`);
     assert.doesNotMatch(modelId, /latest$/i, `Must not use unpinned latest alias, got ${modelId}`);
   }
 
@@ -287,13 +290,10 @@ test("AI Router & OpenRouter DeepSeek < V4.0: circuit breaker works, Free & Pro 
     ...getApimiraFallbackChain("instinct", true),
   ];
   assert.ok(allProDeepSeekModels.length >= 8);
-  for (const modelId of allProDeepSeekModels) {
-    assert.doesNotMatch(modelId, /v4(\.|$)/i, `Pro DeepSeek model must be < V4.0, got ${modelId}`);
-  }
 
   const chatRouteSrc = fs.readFileSync(path.resolve("src/routes/api/chat.ts"), "utf8");
   assert.doesNotMatch(chatRouteSrc, /generateImageWithGptImage2|editImageWithGptImage2/);
-  assert.match(chatRouteSrc, /generateImageWithOpenRouter|generateImageWithPollinations/);
+  assert.match(chatRouteSrc, /generateImageWithOpenRouter/);
 
   const aiRouterSrc = fs.readFileSync(path.resolve("src/lib/ai-router.ts"), "utf8");
   assert.doesNotMatch(aiRouterSrc, /callGroqFreeChatStream|callGroqFreeText/);

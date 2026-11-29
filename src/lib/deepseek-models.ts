@@ -3,33 +3,33 @@ export type AiCreativity = "exact" | "balance" | "vivid" | "chaos";
 export type AiLength = "short" | "medium" | "long" | "unlimited";
 
 /**
- * Strictly DeepSeek < 4.0 model mapping across IGseek fallback providers:
+ * DeepSeek model mapping across IGseek providers (ApiMira primary + Direct DeepSeek fallback):
  *
- * - IGseek Instinct (default flagship, < V4.0):
- *     Direct DeepSeek: deepseek-chat             (DeepSeek-V3.2 / V3)
- *     ApiMira:         deepseek/deepseek-v3.2
- *
- * - IGseek Chat (conversational, < V4.0):
- *     Direct DeepSeek: deepseek-chat             (DeepSeek-V3)
- *     ApiMira:         deepseek/deepseek-chat-v3-0324
- *
- * - IGseek Flash (fast, < V4.0):
+ * - IGseek Instinct (economical Pro flagship on ApiMira):
+ *     ApiMira:         deepseek/deepseek-v4.1-flash      (3.38 ₽ / 14.24 ₽ per 1M, vision + tools)
  *     Direct DeepSeek: deepseek-chat
- *     ApiMira:         deepseek/deepseek-chat
  *
- * - Reasoner mode (reasoning: true, < V4.0):
- *     Direct DeepSeek: deepseek-reasoner         (DeepSeek-R1 / V3-Reasoner)
- *     ApiMira:         deepseek/deepseek-r1
+ * - IGseek Chat (conversational Pro model on ApiMira):
+ *     ApiMira:         deepseek/deepseek-v4.1-flash-1017 (6.67 ₽ / 28.48 ₽ per 1M, vision + tools)
+ *     Direct DeepSeek: deepseek-chat
+ *
+ * - IGseek Flash / F1 (cheapest ultra-fast DeepSeek on ApiMira):
+ *     ApiMira:         deepseek/deepseek-v4-flash        (3.38 ₽ / 6.75 ₽ per 1M, tools)
+ *     Direct DeepSeek: deepseek-chat
+ *
+ * - Reasoner mode (reasoning: true):
+ *     ApiMira:         deepseek/deepseek-v4.1-flash-1017 (or deepseek/deepseek-v4-pro-0813)
+ *     Direct DeepSeek: deepseek-reasoner
  */
 export const DEEPSEEK_DIRECT_INSTINCT = "deepseek-chat";
 export const DEEPSEEK_DIRECT_CHAT = "deepseek-chat";
 export const DEEPSEEK_DIRECT_F1 = "deepseek-chat";
 export const DEEPSEEK_DIRECT_REASONER = "deepseek-reasoner";
 
-export const APIMIRA_DEEPSEEK_INSTINCT = "deepseek/deepseek-v3.2";
-export const APIMIRA_DEEPSEEK_CHAT = "deepseek/deepseek-chat-v3-0324";
-export const APIMIRA_DEEPSEEK_F1 = "deepseek/deepseek-chat";
-export const APIMIRA_DEEPSEEK_REASONER = "deepseek/deepseek-r1";
+export const APIMIRA_DEEPSEEK_INSTINCT = "deepseek/deepseek-v4.1-flash";
+export const APIMIRA_DEEPSEEK_CHAT = "deepseek/deepseek-v4.1-flash-1017";
+export const APIMIRA_DEEPSEEK_F1 = "deepseek/deepseek-v4-flash";
+export const APIMIRA_DEEPSEEK_REASONER = "deepseek/deepseek-v4.1-flash-1017";
 
 export interface ModelProfile {
   directModel: string;
