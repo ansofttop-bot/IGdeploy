@@ -138,6 +138,68 @@ function buildMultipartPayload(
   };
 }
 
+/**
+ * Gemini image models embed a large (400-600 KB) C2PA/JUMBF APP11 (0xFFEB) metadata manifest inside JPEGs.
+ * Stripping APP11 (0xFFEB), APP1 (0xFFE1), and COM (0xFFFE) segments before SOS (0xFFDA) keeps the JPEG
+ * 100% pixel-identical while shrinking the base64 dataUrl by ~60-75% so it easily fits inside Firestore.
+ */
+function stripJpegBloatSegments(buffer: Buffer): Buffer {
+  if (buffer.length < 4 || buffer[0] !== 0xff || buffer[1] !== 0xd8) {
+    return buffer;
+  }
+  const chunks: Buffer[] = [buffer.subarray(0, 2)];
+  let offset = 2;
+  let strippedAny = false;
+
+  while (offset + 4 <= buffer.length) {
+    if (buffer[offset] !== 0xff) {
+      chunks.push(buffer.subarray(offset));
+      return strippedAny ? Buffer.concat(chunks) : buffer;
+    }
+    let markerOffset = offset + 1;
+    while (markerOffset < buffer.length && buffer[markerOffset] === 0xff) {
+      markerOffset += 1;
+    }
+    if (markerOffset >= buffer.length) break;
+    const marker = buffer[markerOffset];
+
+    // SOS (Start of Scan) or EOI: copy the rest of the image bitstream verbatim
+    if (marker === 0xda || marker === 0xd9) {
+      chunks.push(buffer.subarray(offset));
+      return strippedAny ? Buffer.concat(chunks) : buffer;
+    }
+
+    // Standalone markers without length
+    if (marker === 0xd8 || (marker >= 0xd0 && marker <= 0xd7) || marker === 0x01) {
+      chunks.push(buffer.subarray(offset, markerOffset + 1));
+      offset = markerOffset + 1;
+      continue;
+    }
+
+    if (markerOffset + 2 >= buffer.length) {
+      chunks.push(buffer.subarray(offset));
+      return strippedAny ? Buffer.concat(chunks) : buffer;
+    }
+
+    const segLen = (buffer[markerOffset + 1] << 8) | buffer[markerOffset + 2];
+    const segEnd = markerOffset + 1 + segLen;
+    if (segLen < 2 || segEnd > buffer.length) {
+      chunks.push(buffer.subarray(offset));
+      return strippedAny ? Buffer.concat(chunks) : buffer;
+    }
+
+    // Strip APP11 (0xEB - C2PA/SynthID JUMBF), APP1 (0xE1 - EXIF/XMP), and COM (0xFE) if > 512 bytes
+    if ((marker === 0xeb || marker === 0xe1 || marker === 0xfe) && segLen > 512) {
+      strippedAny = true;
+    } else {
+      chunks.push(buffer.subarray(offset, segEnd));
+    }
+    offset = segEnd;
+  }
+
+  return strippedAny ? Buffer.concat(chunks) : buffer;
+}
+
 async function extractDataUrlFromApimiraImageResponse(
   res: Response,
   signal?: AbortSignal,
@@ -148,19 +210,21 @@ async function extractDataUrlFromApimiraImageResponse(
   const first = json?.data?.[0];
   if (first?.b64_json) {
     const cleanB64 = first.b64_json.replace(/\s+/g, "");
-    const bytes = Buffer.from(cleanB64, "base64");
-    const detected = detectImageFormat(bytes);
+    const rawBytes = Buffer.from(cleanB64, "base64");
+    const detected = detectImageFormat(rawBytes);
     const mimeType = detected?.mimeType || "image/png";
-    return { dataUrl: `data:${mimeType};base64,${cleanB64}`, mimeType };
+    const optimizedBytes = mimeType === "image/jpeg" ? stripJpegBloatSegments(rawBytes) : rawBytes;
+    return { dataUrl: `data:${mimeType};base64,${optimizedBytes.toString("base64")}`, mimeType };
   }
   if (first?.url && isSafePublicHttpUrl(first.url)) {
     const imgRes = await fetch(first.url, { signal: signal ?? AbortSignal.timeout(45_000) });
     if (imgRes.ok) {
-      const bytes = Buffer.from(await imgRes.arrayBuffer());
-      const detected = detectImageFormat(bytes);
+      const rawBytes = Buffer.from(await imgRes.arrayBuffer());
+      const detected = detectImageFormat(rawBytes);
       const mimeType = detected?.mimeType || "image/png";
+      const optimizedBytes = mimeType === "image/jpeg" ? stripJpegBloatSegments(rawBytes) : rawBytes;
       return {
-        dataUrl: `data:${mimeType};base64,${bytes.toString("base64")}`,
+        dataUrl: `data:${mimeType};base64,${optimizedBytes.toString("base64")}`,
         mimeType,
       };
     }

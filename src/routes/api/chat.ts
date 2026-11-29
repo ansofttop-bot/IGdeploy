@@ -3331,7 +3331,13 @@ YOU HAVE ACTIVE BUILT-IN TOOLS IN THIS CHAT. Whenever the user asks for an image
 
                 conversationMessages = followupMessages;
                 try {
-                  const nextTools = toolRound < 4 ? activeTools : [];
+                  const baseNextTools = toolRound < 4 ? activeTools : [];
+                  const nextTools =
+                    lastGeneratedImageState && lastGeneratedImageState.sameTurn
+                      ? baseNextTools.filter(
+                          (t) => t.function.name !== "generate_image" && t.function.name !== "edit_image",
+                        )
+                      : baseNextTools;
                   currentOutcome = await runStream(conversationMessages, nextTools, true);
                   if (currentOutcome.assistantText) {
                     finalAssistantText = currentOutcome.assistantText;

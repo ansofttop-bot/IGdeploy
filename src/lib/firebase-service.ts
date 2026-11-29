@@ -210,6 +210,92 @@ export interface MemoryRecord {
   updated_at?: string;
 }
 
+const sessionImageCache = new Map<string, string>();
+
+export function cacheSessionImagesFromDoc(docId: string, record: Record<string, any> | null | undefined): void {
+  if (!record || typeof record !== 'object') return;
+  const effectiveId = String(docId || record.id || '');
+  if (Array.isArray(record.images)) {
+    record.images.forEach((img: any, idx: number) => {
+      if (img && typeof img.dataUrl === 'string' && img.dataUrl.startsWith('data:image/') && img.dataUrl.length > 64) {
+        if (img.id) sessionImageCache.set(`img:${img.id}`, img.dataUrl);
+        if (effectiveId) sessionImageCache.set(`doc:${effectiveId}:${idx}`, img.dataUrl);
+      }
+    });
+  }
+  if (Array.isArray(record.variants)) {
+    record.variants.forEach((v: any, vIdx: number) => {
+      if (v && Array.isArray(v.images)) {
+        v.images.forEach((img: any, idx: number) => {
+          if (img && typeof img.dataUrl === 'string' && img.dataUrl.startsWith('data:image/') && img.dataUrl.length > 64) {
+            if (img.id) sessionImageCache.set(`img:${img.id}`, img.dataUrl);
+            if (effectiveId) sessionImageCache.set(`var:${effectiveId}:${vIdx}:${idx}`, img.dataUrl);
+          }
+        });
+      }
+    });
+  }
+}
+
+export function restoreSessionImagesForDoc<T extends Record<string, any>>(docId: string, record: T): T {
+  if (!record || typeof record !== 'object') return record;
+  const effectiveId = String(docId || record.id || '');
+  cacheSessionImagesFromDoc(effectiveId, record);
+
+  if (Array.isArray(record.images)) {
+    let changed = false;
+    const restoredImages = record.images.map((img: any, idx: number) => {
+      if (!img || typeof img !== 'object') return img;
+      if (typeof img.dataUrl === 'string' && img.dataUrl.startsWith('data:image/') && img.dataUrl.length > 64) {
+        return img;
+      }
+      const cached =
+        (img.id ? sessionImageCache.get(`img:${img.id}`) : undefined) ||
+        (effectiveId ? sessionImageCache.get(`doc:${effectiveId}:${idx}`) : undefined);
+      if (cached) {
+        changed = true;
+        return { ...img, dataUrl: cached };
+      }
+      return img;
+    });
+    if (changed) {
+      (record as any).images = restoredImages;
+    }
+  }
+
+  if (Array.isArray(record.variants)) {
+    let vChanged = false;
+    const restoredVariants = record.variants.map((v: any, vIdx: number) => {
+      if (!v || !Array.isArray(v.images)) return v;
+      let imgChanged = false;
+      const imgs = v.images.map((img: any, idx: number) => {
+        if (!img || typeof img !== 'object') return img;
+        if (typeof img.dataUrl === 'string' && img.dataUrl.startsWith('data:image/') && img.dataUrl.length > 64) {
+          return img;
+        }
+        const cached =
+          (img.id ? sessionImageCache.get(`img:${img.id}`) : undefined) ||
+          (effectiveId ? sessionImageCache.get(`var:${effectiveId}:${vIdx}:${idx}`) : undefined);
+        if (cached) {
+          imgChanged = true;
+          return { ...img, dataUrl: cached };
+        }
+        return img;
+      });
+      if (imgChanged) {
+        vChanged = true;
+        return { ...v, images: imgs };
+      }
+      return v;
+    });
+    if (vChanged) {
+      (record as any).variants = restoredVariants;
+    }
+  }
+
+  return record;
+}
+
 function normalizeDocData<T = any>(id: string, rawData: any): T {
   const norm: Record<string, any> = { id, ...(rawData || {}) };
   if (norm.user_id && !norm.userId) norm.userId = norm.user_id;
@@ -228,6 +314,7 @@ function normalizeDocData<T = any>(id: string, rawData: any): T {
   if (norm.createdAt && !norm.created_at) norm.created_at = norm.createdAt;
   if (norm.updated_at && !norm.updatedAt) norm.updatedAt = norm.updated_at;
   if (norm.updatedAt && !norm.updated_at) norm.updated_at = norm.updatedAt;
+  restoreSessionImagesForDoc(id, norm);
   return norm as unknown as T;
 }
 
@@ -491,16 +578,47 @@ export function readLocalCollection(collectionName: string): Record<string, any>
 
 export function writeLocalCollection(collectionName: string, data: Record<string, any>) {
   if (typeof window === 'undefined') return;
+  const key = `${LOCAL_DB_PREFIX}${collectionName}`;
+  if (collectionName === 'chat_messages' && data && typeof data === 'object') {
+    for (const [docId, docVal] of Object.entries(data)) {
+      cacheSessionImagesFromDoc(docId, docVal);
+    }
+  }
   try {
-    const key = `${LOCAL_DB_PREFIX}${collectionName}`;
     const serialized = JSON.stringify(data);
     if (collectionName === 'profiles') {
       nativePersistSet(key, serialized);
     } else {
-      window.localStorage.setItem(key, serialized);
+      try {
+        window.localStorage.setItem(key, serialized);
+      } catch {
+        if (collectionName === 'chat_messages' && data && typeof data === 'object') {
+          const entries = Object.entries(data);
+          const latestIds = new Set(entries.slice(-6).map(([id]) => id));
+          const compact: Record<string, any> = {};
+          for (const [docId, docVal] of entries) {
+            if (!docVal || typeof docVal !== 'object') {
+              compact[docId] = docVal;
+              continue;
+            }
+            const keepInlineImage = latestIds.has(docId);
+            compact[docId] = {
+              ...docVal,
+              images: Array.isArray(docVal.images)
+                ? docVal.images.map((img: any) =>
+                    !keepInlineImage && img && typeof img.dataUrl === 'string' && img.dataUrl.length > 180_000
+                      ? { ...img, dataUrl: '' }
+                      : img,
+                  )
+                : docVal.images,
+            };
+          }
+          window.localStorage.setItem(key, JSON.stringify(compact));
+        }
+      }
     }
     window.dispatchEvent(
-      new CustomEvent('igseek:local-db-updated', { detail: { collection: collectionName } }),
+      new CustomEvent('igseek:local-db-updated', { detail: { collection: collectionName, table: collectionName } }),
     );
   } catch {
   }
@@ -872,7 +990,8 @@ class FirestoreQueryBuilder<T = any> {
   }
 
   private fitRecordToFirestoreLimit(toSave: Record<string, any>): Record<string, any> {
-    const MAX_BYTES = 880_000;
+    cacheSessionImagesFromDoc(String(toSave?.id || ''), toSave);
+    const MAX_BYTES = 960_000;
     const rawStr = (() => {
       try {
         return JSON.stringify(toSave);
@@ -880,7 +999,7 @@ class FirestoreQueryBuilder<T = any> {
         return '';
       }
     })();
-    if (rawStr.length < 280_000) return toSave;
+    if (rawStr.length < 350_000) return toSave;
 
     const encoder = new TextEncoder();
     const byteLen = (obj: any) => {
@@ -902,9 +1021,23 @@ class FirestoreQueryBuilder<T = any> {
       );
     }
 
+    if (byteLen(trimmed) > MAX_BYTES && Array.isArray(trimmed.variants)) {
+      trimmed.variants = trimmed.variants.map((v: any, idx: number, arr: any[]) => {
+        if (idx === arr.length - 1 || !v || !Array.isArray(v.images)) return v;
+        return {
+          ...v,
+          images: v.images.map((img: any) =>
+            img && typeof img.dataUrl === 'string' && img.dataUrl.length > 220_000
+              ? { ...img, dataUrl: '' }
+              : img,
+          ),
+        };
+      });
+    }
+
     if (byteLen(trimmed) > MAX_BYTES && Array.isArray(trimmed.images)) {
       trimmed.images = trimmed.images.map((img: any) => {
-        if (img && typeof img.dataUrl === 'string' && img.dataUrl.length > 220_000) {
+        if (img && typeof img.dataUrl === 'string' && img.dataUrl.length > 750_000) {
           return { ...img, dataUrl: '' };
         }
         return img;

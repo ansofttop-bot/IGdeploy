@@ -356,13 +356,68 @@ function compactVariantsForStorage(variants: ChatMessageVariant[]): ChatMessageV
       };
     });
   try {
-    if (JSON.stringify(sliced).length <= 240_000) return sliced;
-    const pass1 = stripHeavyImages(sliced, true);
-    if (JSON.stringify(pass1).length <= 240_000) return pass1;
-    return stripHeavyImages(pass1, false);
+    if (JSON.stringify(sliced).length <= 320_000) return sliced;
+    return stripHeavyImages(sliced, true);
   } catch {
     return sliced;
   }
+}
+
+async function compressImageDataUrlIfNeeded(dataUrl: string, maxChars = 200_000): Promise<string> {
+  if (
+    typeof window === "undefined" ||
+    typeof document === "undefined" ||
+    !dataUrl ||
+    !dataUrl.startsWith("data:image/") ||
+    dataUrl.length <= maxChars
+  ) {
+    return dataUrl;
+  }
+  return new Promise<string>((resolve) => {
+    const img = new Image();
+    const timer = window.setTimeout(() => resolve(dataUrl), 4500);
+    img.onload = () => {
+      window.clearTimeout(timer);
+      try {
+        const srcW = img.naturalWidth || img.width || 1024;
+        const srcH = img.naturalHeight || img.height || 1024;
+        const attempts: Array<{ maxDim: number; mime: string; quality: number }> = [
+          { maxDim: 1024, mime: "image/webp", quality: 0.82 },
+          { maxDim: 1024, mime: "image/jpeg", quality: 0.80 },
+          { maxDim: 896, mime: "image/webp", quality: 0.74 },
+          { maxDim: 896, mime: "image/jpeg", quality: 0.72 },
+          { maxDim: 768, mime: "image/jpeg", quality: 0.65 },
+        ];
+        let best = dataUrl;
+        for (const attempt of attempts) {
+          const scale = Math.min(1, attempt.maxDim / Math.max(srcW, srcH));
+          const w = Math.max(1, Math.round(srcW * scale));
+          const h = Math.max(1, Math.round(srcH * scale));
+          const canvas = document.createElement("canvas");
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext("2d");
+          if (!ctx) break;
+          ctx.drawImage(img, 0, 0, w, h);
+          const candidate = canvas.toDataURL(attempt.mime, attempt.quality);
+          if (candidate && candidate.startsWith("data:image/") && candidate.length < best.length) {
+            best = candidate;
+          }
+          if (best.length <= maxChars) {
+            break;
+          }
+        }
+        resolve(best);
+      } catch {
+        resolve(dataUrl);
+      }
+    };
+    img.onerror = () => {
+      window.clearTimeout(timer);
+      resolve(dataUrl);
+    };
+    img.src = dataUrl;
+  });
 }
 
 type ChatMessage = {
@@ -951,32 +1006,81 @@ function Index() {
     const unsub = subscribeCloudChatMessages(user.id, chatId, (rows: SyncedChatMessageRow[]) => {
       if (activeChatIdRef.current !== chatId) return;
       if (
+        savingChatIdRef.current === chatId ||
         backgroundJobsRef.current.has(chatId) ||
         generatingChatIdsRef.current.has(chatId) ||
         streamingMsgIdsRef.current.size > 0
       ) {
         return;
       }
-      setMessages(
-        rows.map((r) => ({
-          id: r.id,
-          role: r.role,
-          content: r.content ?? "",
-          timestamp: formatMessageTimestamp(r.created_at),
-          reasoning: r.reasoning ?? undefined,
-          artifacts: (r.artifacts as Artifact[] | null) ?? undefined,
-          images: (r.images as GeneratedImage[] | null) ?? undefined,
-          webImages: (r.web_images as WebImagePayload[] | null) ?? undefined,
-          calendarEvents: (r.calendar_events as CalendarEventPayload[] | null) ?? undefined,
-          taskEvents: (r.task_events as ChatMessage["taskEvents"] | null) ?? undefined,
-          gmailEvents: (r.gmail_events as ChatMessage["gmailEvents"] | null) ?? undefined,
-          refusals: (r.refusals as ChatMessage["refusals"] | null) ?? undefined,
-          tabTransitions: (r.tab_transitions as ChatMessage["tabTransitions"] | null) ?? undefined,
-          memorySaved: Boolean(r.memory_saved) || undefined,
-          variants: Array.isArray(r.variants) ? (r.variants as ChatMessageVariant[]) : undefined,
-          activeVariantIndex: typeof r.active_variant_index === "number" ? r.active_variant_index : undefined,
-        })),
-      );
+      setMessages((prev) => {
+        const prevById = new Map(prev.map((m) => [m.id, m]));
+        const mergeImagesWithPrev = (
+          incoming: GeneratedImage[] | undefined,
+          existing: GeneratedImage[] | undefined,
+        ): GeneratedImage[] | undefined => {
+          const validExisting = existing?.filter(
+            (img) => img && typeof img.dataUrl === "string" && img.dataUrl.startsWith("data:image/") && img.dataUrl.length > 64,
+          );
+          if (!incoming || incoming.length === 0) {
+            return validExisting && validExisting.length > 0 ? validExisting : incoming;
+          }
+          return incoming.map((img, idx) => {
+            if (img && typeof img.dataUrl === "string" && img.dataUrl.startsWith("data:image/") && img.dataUrl.length > 64) {
+              return img;
+            }
+            const fallback =
+              validExisting?.find((e) => e.id && img?.id && e.id === img.id) ||
+              validExisting?.[idx];
+            return fallback ? { ...img, dataUrl: fallback.dataUrl } : img;
+          });
+        };
+
+        const mapped = rows.map((r) => {
+          const prevMsg = prevById.get(r.id);
+          const incomingImages = (r.images as GeneratedImage[] | null) ?? undefined;
+          const mergedImages = mergeImagesWithPrev(incomingImages, prevMsg?.images);
+          const incomingVariants = Array.isArray(r.variants) ? (r.variants as ChatMessageVariant[]) : undefined;
+          const mergedVariants = incomingVariants
+            ? incomingVariants.map((v, vIdx) => {
+                const prevVar = prevMsg?.variants?.[vIdx];
+                return {
+                  ...v,
+                  images: mergeImagesWithPrev(v.images, prevVar?.images),
+                };
+              })
+            : prevMsg?.variants;
+          return {
+            id: r.id,
+            role: r.role,
+            content: r.content || prevMsg?.content || "",
+            timestamp: formatMessageTimestamp(r.created_at),
+            reasoning: r.reasoning ?? prevMsg?.reasoning ?? undefined,
+            artifacts: (r.artifacts as Artifact[] | null) ?? prevMsg?.artifacts ?? undefined,
+            images: mergedImages,
+            webImages: (r.web_images as WebImagePayload[] | null) ?? prevMsg?.webImages ?? undefined,
+            calendarEvents: (r.calendar_events as CalendarEventPayload[] | null) ?? prevMsg?.calendarEvents ?? undefined,
+            taskEvents: (r.task_events as ChatMessage["taskEvents"] | null) ?? prevMsg?.taskEvents ?? undefined,
+            gmailEvents: (r.gmail_events as ChatMessage["gmailEvents"] | null) ?? prevMsg?.gmailEvents ?? undefined,
+            refusals: (r.refusals as ChatMessage["refusals"] | null) ?? prevMsg?.refusals ?? undefined,
+            tabTransitions: (r.tab_transitions as ChatMessage["tabTransitions"] | null) ?? prevMsg?.tabTransitions ?? undefined,
+            memorySaved: Boolean(r.memory_saved) || prevMsg?.memorySaved || undefined,
+            variants: mergedVariants,
+            activeVariantIndex:
+              typeof r.active_variant_index === "number"
+                ? r.active_variant_index
+                : prevMsg?.activeVariantIndex,
+          };
+        });
+
+        const mappedIds = new Set(mapped.map((m) => m.id));
+        const unsyncedTailWithImages = prev.filter(
+          (m) =>
+            !mappedIds.has(m.id) &&
+            m.images?.some((img) => typeof img.dataUrl === "string" && img.dataUrl.startsWith("data:image/")),
+        );
+        return unsyncedTailWithImages.length > 0 ? [...mapped, ...unsyncedTailWithImages] : mapped;
+      });
     });
     return () => {
       unsub();
@@ -2307,10 +2411,22 @@ function Index() {
               } else if (currentEvent === "image") {
                 try {
                   const img = JSON.parse(raw) as GeneratedImage;
-                  currentAssistantMsg.pendingImage = undefined;
-                  currentAssistantMsg.images = [...(currentAssistantMsg.images ?? []), img];
-                  consumePrompt("image", usageUid);
-                  updateLiveUi();
+                  if (img && typeof img.dataUrl === "string" && img.dataUrl.startsWith("data:image/")) {
+                    currentAssistantMsg.pendingImage = undefined;
+                    currentAssistantMsg.images = [...(currentAssistantMsg.images ?? []), img];
+                    consumePrompt("image", usageUid);
+                    updateLiveUi(true);
+                    if (img.dataUrl.length > 200_000) {
+                      void compressImageDataUrlIfNeeded(img.dataUrl, 200_000).then((compactUrl) => {
+                        if (compactUrl && compactUrl !== img.dataUrl && currentAssistantMsg.images) {
+                          currentAssistantMsg.images = currentAssistantMsg.images.map((item) =>
+                            item.id === img.id ? { ...item, dataUrl: compactUrl } : item,
+                          );
+                          updateLiveUi(true);
+                        }
+                      });
+                    }
+                  }
                 } catch {  }
               } else if (currentEvent === "image_error") {
                 currentAssistantMsg.pendingImage = undefined;
@@ -2621,8 +2737,28 @@ function Index() {
             writeGuestStore(store);
             setChats(store.chats);
           } else {
+            savingChatIdRef.current = chatId;
             void (async () => {
               try {
+                if (asst.images && asst.images.length > 0) {
+                  const compressedImgs = await Promise.all(
+                    asst.images.map(async (img) => ({
+                      ...img,
+                      dataUrl:
+                        typeof img.dataUrl === "string" && img.dataUrl.length > 200_000
+                          ? await compressImageDataUrlIfNeeded(img.dataUrl, 200_000)
+                          : img.dataUrl,
+                    })),
+                  );
+                  asst.images = compressedImgs;
+                  if (asst.variants && asst.variants.length > 0) {
+                    const lastIdx = asst.variants.length - 1;
+                    asst.variants = asst.variants.map((v, i) =>
+                      i === lastIdx ? { ...v, images: compressedImgs } : v,
+                    );
+                  }
+                  updateLiveUi(true);
+                }
                 if (preSavePromise) {
                   await preSavePromise.catch(() => {});
                 }
@@ -2672,6 +2808,10 @@ function Index() {
                 void refreshChats();
               } catch (e) {
                 console.error("Cloud save chat error:", e);
+              } finally {
+                if (savingChatIdRef.current === chatId) {
+                  savingChatIdRef.current = null;
+                }
               }
             })();
           }
@@ -5376,9 +5516,9 @@ function ArtifactCard({ artifact }: { artifact: Artifact }) {
 
 function GeneratedImageCard({ image }: { image: GeneratedImage }) {
   const t = useT();
-  const [revealed, setRevealed] = useState(false);
+  if (!image?.dataUrl) return null;
   const filename =
-    image.title
+    (image.title || "image")
       .toLowerCase()
       .replace(/[^a-z0-9\u0400-\u04ff]+/gi, "-")
       .replace(/^-+|-+$/g, "") || "image";
@@ -5422,11 +5562,9 @@ function GeneratedImageCard({ image }: { image: GeneratedImage }) {
         <div className="relative overflow-hidden rounded-[12px] bg-zinc-100 dark:bg-black/30">
           <img
             src={image.dataUrl}
-            alt={image.title}
+            alt={image.title || "Generated image"}
             referrerPolicy="no-referrer"
-            onLoad={() => setRevealed(true)}
-            className={`w-full max-h-[480px] rounded-[12px] object-contain ${revealed ? "igseek-photo-reveal" : "opacity-0"}`}
-            loading="lazy"
+            className="w-full max-h-[480px] rounded-[12px] object-contain igseek-photo-reveal"
           />
         </div>
         {image.description && (

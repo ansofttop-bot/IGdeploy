@@ -25,6 +25,7 @@ import {
   fetchDocsFromServerApi,
   syncDocToServerApi,
   deleteDocsFromServerApi,
+  restoreSessionImagesForDoc,
 } from "./firebase-service";
 
 export const CLOUD_UID_KEY = "igseek:cloud_uid";
@@ -323,7 +324,10 @@ function subscribeDualOwnerCollection(
     for (const [id, data] of fallbackMap.entries()) merged.set(id, data);
     for (const [id, data] of camelMap.entries()) merged.set(id, data);
     for (const [id, data] of snakeMap.entries()) merged.set(id, data);
-    const list = Array.from(merged.entries()).map(([id, data]) => ({ id, data }));
+    const list = Array.from(merged.entries()).map(([id, data]) => ({
+      id,
+      data: restoreSessionImagesForDoc(id, { ...data }),
+    }));
     onDocs(list);
   };
 
@@ -336,8 +340,9 @@ function subscribeDualOwnerCollection(
   // 2. Listen for local / server-sync updates in real time
   const onLocalDbUpdated = (ev: Event) => {
     if (disposed) return;
-    const detail = (ev as CustomEvent<{ table?: string }>)?.detail;
-    if (!detail?.table || detail.table === collectionName) {
+    const detail = (ev as CustomEvent<{ table?: string; collection?: string }>)?.detail;
+    const changedCol = detail?.collection || detail?.table;
+    if (!changedCol || changedCol === collectionName) {
       refreshLocalFallback();
       emit();
     }
