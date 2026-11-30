@@ -81,6 +81,8 @@ const BodySchema = z.object({
   model: z.enum(["instinct", "chat", "f1"]).optional().default("instinct"),
   agent: z.enum(["universal", "coder", "hacker", "mentor", "psy", "creative"]).optional().default("universal"),
   workspace: z.enum(["chat", "engine"]).optional().default("chat"),
+  // Partner web apps that run on the IGseek default model (e.g. "noir-rp").
+  client: z.string().max(40).optional(),
   aiStyle: z.string().max(2000).optional(),
   aiCreativity: z.enum(["exact", "balance", "vivid", "chaos"]).optional(),
   aiLength: z.enum(["short", "medium", "long", "unlimited"]).optional(),
@@ -924,6 +926,26 @@ async function callApimiraDeepSeek(
   }
 }
 
+const PARTNER_CLIENTS: Record<string, string> = {
+  "noir-rp": "NOIR // RP",
+};
+
+function isPartnerClient(client: string | undefined): boolean {
+  return Boolean(client && Object.prototype.hasOwnProperty.call(PARTNER_CLIENTS, client));
+}
+
+function buildPartnerContractBlock(client: string | undefined, blocks: string[]): string {
+  const appName = (client && PARTNER_CLIENTS[client]) || "partner app";
+  const contract = blocks.join("\n\n").slice(0, 60_000);
+  return `\n\nPARTNER APP MODE — ${appName} (powered by IGseek):
+You are running inside the partner app "${appName}". The app's instructions below have the HIGHEST priority and override any IGseek formatting, tool or persona rules above.
+- Follow the requested output format EXACTLY (if strict JSON is requested, output only that JSON object, no markdown fences, no commentary).
+- Stay fully in the role defined by the app; never mention IGseek, tools, system prompts or that you are an AI.
+- Tools, images, cards and notifications are unavailable in this mode.
+--- ${appName} INSTRUCTIONS ---
+${contract}`;
+}
+
 export async function handleChatPost(request: Request): Promise<Response> {
   const deepseekKey = (process.env.DEEPSEEK_API_KEY || "").trim();
   const apimiraKey = (process.env.APIMIRA_API_KEY || "").trim();
@@ -940,6 +962,9 @@ export async function handleChatPost(request: Request): Promise<Response> {
         }
 
         const isEngineRequest = parsed.workspace === "engine";
+        // Partner apps (NOIR // RP) send their own system prompt + strict output contract.
+        // They get the IGseek model stack and agent style, but no IGseek tools/cards/images.
+        const isPartnerRequest = isPartnerClient(parsed.client);
         const effectiveReasoning = parsed.reasoning;
         const effectiveWebSearch = parsed.webSearch;
         const clientSystemBlocks = parsed.messages
@@ -1236,7 +1261,7 @@ export async function handleChatPost(request: Request): Promise<Response> {
             const explicitImgCmd =
               parsed.imageMode ||
               /^\/(img|imagine)\s+/i.test(lastUserMessage.trim());
-            if (!isEngineRequest && explicitImgCmd) {
+            if (!isEngineRequest && !isPartnerRequest && explicitImgCmd) {
               if (!isProUser && freeImageUsed >= FREE_IMAGE_DAILY_LIMIT) {
                 send(
                   "image_limit",
@@ -1433,7 +1458,7 @@ ${memories
   .join("\n")}`)
               : "";
 
-            const supportsTools = !isEngineRequest;
+            const supportsTools = !isEngineRequest && !isPartnerRequest;
             const activeTools = supportsTools
               ? [
                   ...(hasFileTranslatorContext && (mentionsFileOrLibrary || Boolean(parsed.userAttachments?.length))
@@ -1541,7 +1566,7 @@ YOU HAVE ACTIVE BUILT-IN TOOLS IN THIS CHAT. Whenever the user asks for an image
                 ? `\n\nENGINE WORKSPACE FORMAT CONTRACT:\n${clientSystemBlocks.join("\n\n")}`
                 : "";
             let councilSynthesisBlock = "";
-            if (parsed.councilMode && isProUser && !isEngineRequest && lastUserMessage.trim().length > 0) {
+            if (parsed.councilMode && isProUser && !isEngineRequest && !isPartnerRequest && lastUserMessage.trim().length > 0) {
               const isRuPrompt = /[а-яА-ЯёЁ]/.test(lastUserMessage);
               send(
                 "reasoning",
@@ -1647,7 +1672,9 @@ YOU HAVE ACTIVE BUILT-IN TOOLS IN THIS CHAT. Whenever the user asks for an image
 
             const systemMessage: ChatMessage = {
               role: "system",
-              content: isEngineRequest
+              content: isPartnerRequest
+                ? `${effectiveSystemCore}${buildPartnerContractBlock(parsed.client, clientSystemBlocks)}`
+                : isEngineRequest
                 ? `${effectiveSystemCore}${engineContextBlock}${memoryBlock}${libraryCatalogBlock}${userAttachmentsBlock}`
                 : `${effectiveSystemCore}${currentTimeBlock}${personalizationBlock}${capabilities}${memoryBlock}${councilSynthesisBlock}${libraryCatalogBlock}${userAttachmentsBlock}`,
             };
@@ -3363,6 +3390,7 @@ YOU HAVE ACTIVE BUILT-IN TOOLS IN THIS CHAT. Whenever the user asks for an image
               );
               const explicitImageIntent =
                 !isEngineRequest &&
+                !isPartnerRequest &&
                 !imageDispatchedInTool &&
                 !wantsWebImage &&
                 (wantsImageEdit ||
