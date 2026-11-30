@@ -89,7 +89,10 @@ export const COMPENSATION_45D_KEY_HASHES: ReadonlySet<string> = new Set([
   "58da20c53be8fd1a592ca6c81f804af2299399ecd32745c66ef43167205cd652",
 ]);
 
-const LICENSE_KEY_REGEX = /^IGSK-[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}$/;
+// NOTE: duration codes (D1, M1, Y1) contain the digit "1", which is outside
+// KEY_ALPHABET. The format check must therefore also accept "1"; authenticity
+// is enforced by the HMAC signature / hash allow-list, not here.
+const LICENSE_KEY_REGEX = /^IGSK-[A-HJ-NP-Z1-9]{4}-[A-HJ-NP-Z1-9]{4}-[A-HJ-NP-Z1-9]{4}$/;
 const KEY_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const SELF_VERIFYING_KEY_SECRET = (
   process.env.LICENSE_KEY_SIGNING_SECRET ||
@@ -218,12 +221,22 @@ export function verifySignedLicenseKey(normalized: string): { valid: boolean; du
  * uppercase, normalizes Unicode dashes, and inserts standard hyphens if the
  * user pasted the 16 characters continuously (e.g. `IGSKXXXXXXXXXXXX`).
  */
+// Customers often type keys on a Russian keyboard layout: map Cyrillic
+// look-alike capitals to their Latin counterparts.
+const CYRILLIC_LOOKALIKES: Record<string, string> = {
+  А: "A", В: "B", С: "C", Е: "E", Н: "H", К: "K", М: "M",
+  О: "O", Р: "P", Т: "T", Х: "X", У: "Y",
+};
+
 export function normalizeLicenseKey(raw: string): string {
   const cleaned = String(raw || "")
+    .normalize("NFKC")
+    .replace(/[\u200B-\u200D\u2060\uFEFF]/g, "")
     .trim()
-    .replace(/^["'`]+|["'`]+$/g, "")
-    .replace(/[\u2010-\u2015\u2212\s]+/g, "-")
-    .toUpperCase();
+    .replace(/^["'`«»“”„]+|["'`«»“”„]+$/g, "")
+    .replace(/[\u2010-\u2015\u2212_\s]+/g, "-")
+    .toUpperCase()
+    .replace(/[АВСЕНКМОРТХУ]/g, (ch) => CYRILLIC_LOOKALIKES[ch] || ch);
 
   const stripped = cleaned.replace(/-/g, "");
   if (stripped.length === 16 && stripped.startsWith("IGSK")) {

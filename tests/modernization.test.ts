@@ -367,6 +367,12 @@ test("License Keys: contains 69 unique SHA-256 hashes (65 x 30d + 4 x 45d), acti
   assert.equal(normalizeLicenseKey("  igskabcdefgh2345 "), testKey);
   assert.equal(isValidLicenseKeyFormat(testKey), true);
   assert.equal(isValidLicenseKeyFormat("IGSK-0000-1111-OOOO"), false);
+  // Regression: duration codes D1 / M1 / Y1 contain "1" and must pass the format check.
+  for (const key of ["IGSK-M1AB-CDEF-GH23", "IGSK-D1AB-CDEF-GH23", "IGSK-Y1AB-CDEF-GH23"]) {
+    assert.equal(isValidLicenseKeyFormat(key), true);
+  }
+  // Cyrillic look-alikes typed on a Russian layout are normalized to Latin.
+  assert.equal(normalizeLicenseKey("igsk м1ав сdеf gн23"), "IGSK-M1AB-CDEF-GH23");
 
   const testHash = hashLicenseKey(testKey);
   resetLocalLicenseKeyTestState(testHash);
