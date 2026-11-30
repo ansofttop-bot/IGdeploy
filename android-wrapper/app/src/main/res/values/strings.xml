@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">IGseek</string>
+    <!-- The single page hosted by the APK WebView. -->
+    <string name="app_web_url" translatable="false">https://igeek-chat.lovable.app</string>
+</resources>

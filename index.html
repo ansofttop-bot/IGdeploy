@@ -3,6 +3,43 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <!--
+      Runtime detection, executed before the first paint.
+      The same build is served to a browser tab and to the IGseek Android WebView;
+      marking <html data-runtime="apk"> here (instead of after React mounts) prevents
+      any flash of the wrong shell during the native -> WebView hand-off.
+    -->
+    <script>
+      (function () {
+        try {
+          var ua = navigator.userAgent || '';
+          var bridge = window.IGseekNativeBridge;
+          var isApk = /IGseekAndroidApp|IGseekNative|IGseekAPK/i.test(ua);
+          if (!isApk && bridge) {
+            try {
+              var bridgeRuntime = typeof bridge.getRuntime === 'function' ? bridge.getRuntime() : bridge.runtime;
+              isApk = String(bridgeRuntime || '').toLowerCase() === 'apk';
+            } catch (e) {}
+          }
+          if (!isApk && window.Capacitor && typeof window.Capacitor.isNativePlatform === 'function') {
+            try { isApk = window.Capacitor.isNativePlatform() === true; } catch (e) {}
+          }
+          var q = new URLSearchParams(window.location.search || '');
+          var override = (q.get('runtime') || q.get('apk') || '').toLowerCase();
+          if (override === 'apk' || override === '1' || override === 'true') isApk = true;
+          if (override === 'browser' || override === 'web' || override === '0' || override === 'false') isApk = false;
+
+          var root = document.documentElement;
+          root.dataset.runtime = isApk ? 'apk' : 'browser';
+          root.classList.add(isApk ? 'apk-shell' : 'web-shell');
+          window.IGseekRuntime = isApk ? 'apk' : 'browser';
+          if (isApk) {
+            var meta = document.querySelector('meta[name="theme-color"]');
+            if (meta) meta.setAttribute('content', '#09090B');
+          }
+        } catch (e) {}
+      })();
+    </script>
     <title>IGseek — AI copilot for creators & builders</title>
     <meta name="description" content="IGseek — specialized AI agents, reasoning mode and code artifacts in one chat. Minimalism, speed and depth." />
     <meta name="theme-color" content="#0B0A0A" />

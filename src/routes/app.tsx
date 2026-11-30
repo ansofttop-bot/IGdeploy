@@ -84,6 +84,8 @@ import {
 } from "@/lib/subscription-client";
 import { SubscriptionPanel } from "@/components/subscription/SubscriptionPanel";
 import { RegistrationProOfferModal } from "@/components/subscription/RegistrationProOfferModal";
+import { applyAppRuntime, isApkRuntime, markRuntimeReady } from "@/lib/app-runtime";
+import { ApkDock } from "@/components/apk/ApkDock";
 
 const TContext = createContext<(k: string) => string>((k) => k);
 const useT = () => useContext(TContext);
@@ -576,6 +578,25 @@ function Index() {
   const [memoryPulse, setMemoryPulse] = useState(0);
   const [tab, setTab] = useState<TabId>("chat");
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  /**
+   * "browser" — the regular web UI, untouched.
+   * "apk"     — the same build rendered inside the IGseek Android WebView; here we
+   *             add the native-looking dock and safe-area chrome so the hand-off
+   *             from the old native screens is invisible for the user.
+   */
+  const apkRuntime = isApkRuntime();
+
+  useEffect(() => {
+    applyAppRuntime();
+  }, []);
+
+  useEffect(() => {
+    // Tell the native wrapper that the first frame is painted so it can fade its
+    // splash out on top of an already rendered page (no white flash, no jump).
+    const timer = window.setTimeout(() => markRuntimeReady(), 60);
+    return () => window.clearTimeout(timer);
+  }, [user]);
+
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(() => {
     try {
       return typeof window !== "undefined" && window.localStorage.getItem("igseek:sidebar_v2") === "1";
@@ -3798,7 +3819,9 @@ function Index() {
 
         <div
           ref={scrollContainerRef}
-          className={`relative z-10 flex-1 min-h-0 scroll-smooth overscroll-contain ${tab === "engine" ? "overflow-hidden flex flex-col" : "overflow-y-auto"}`}
+          className={`relative z-10 flex-1 min-h-0 scroll-smooth overscroll-contain ${tab === "engine" ? "overflow-hidden flex flex-col" : "overflow-y-auto"} ${
+            apkRuntime && user && tab !== "chat" && tab !== "engine" ? "apk-with-dock" : ""
+          }`}
           onScroll={(e) => {
             const el = e.currentTarget;
             const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
@@ -4572,6 +4595,19 @@ function Index() {
               </form>
             </div>
           </div>
+        )}
+
+        {/* APK runtime only: native IGseek dock (Chat / Flow / Library / Engine / More). */}
+        {apkRuntime && user && tab !== "chat" && (
+          <ApkDock
+            activeTab={tab}
+            lang={lang}
+            onSelectTab={(next) => {
+              setTab(next);
+              setMobileNavOpen(false);
+            }}
+            onOpenMenu={() => setMobileNavOpen(true)}
+          />
         )}
       </main>
 

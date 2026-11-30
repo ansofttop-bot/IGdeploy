@@ -4,18 +4,23 @@ import android.annotation.SuppressLint
 import android.app.Dialog
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
 import android.os.Message
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.*
+import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.WindowInsetsControllerCompat
 
 class MainActivity : AppCompatActivity() {
 
@@ -23,6 +28,12 @@ class MainActivity : AppCompatActivity() {
     private var fileUploadCallback: ValueCallback<Array<Uri>>? = null
     private var activePopupDialog: Dialog? = null
     private var activePopupWebView: WebView? = null
+
+    /** Root container: the WebView plus the launch overlay that hides the hand-off. */
+    private lateinit var rootLayout: FrameLayout
+    private var splashOverlay: View? = null
+    private var splashHidden = false
+    private var bodyBg: Int = Color.parseColor("#F8F8FA")
 
     private inner class NativeStorageBridge(context: Context) {
         private val prefs = context.applicationContext.getSharedPreferences(
@@ -47,12 +58,140 @@ class MainActivity : AppCompatActivity() {
             if (key.isNullOrEmpty()) return
             prefs.edit().remove(key).commit()
         }
+
+        /** Tells the web build that it is running inside the APK (native shell mode). */
+        @JavascriptInterface
+        fun getRuntime(): String = "apk"
+
+        /**
+         * Called by the site as soon as the first real frame is painted.
+         * Only then the launch overlay is removed, so the user sees the finished
+         * interface instead of a white flash between the launcher and the page.
+         */
+        @JavascriptInterface
+        fun pageReady() {
+            runOnUiThread { hideSplash() }
+        }
     }
 
     private lateinit var nativeBridge: NativeStorageBridge
 
-    // Target web app URL
-    private val TARGET_URL = "https://igeek-chat.lovable.app"
+    // Target web app URL (an intent extra is honoured for QA / staging builds).
+    private val targetUrl: String by lazy {
+        intent?.getStringExtra(EXTRA_TARGET_URL)?.takeIf { it.startsWith("http") }
+            ?: getString(R.string.app_web_url)
+    }
+
+    private val themePrefs: SharedPreferences
+        get() = getSharedPreferences("igseek_persist_prefs", Context.MODE_PRIVATE)
+
+    private fun isDarkThemeChosen(): Boolean =
+        themePrefs.getString("igseek:theme", null) == "dark"
+
+    /**
+     * Window chrome follows the same palette as the web build, so the status and
+     * navigation bars do not change colour at the moment the WebView takes over.
+     */
+    private fun applyWindowChrome() {
+        val dark = isDarkThemeChosen()
+        bodyBg = Color.parseColor(if (dark) "#09090B" else "#F8F8FA")
+        window.statusBarColor = bodyBg
+        window.navigationBarColor = bodyBg
+        WindowInsetsControllerCompat(window, window.decorView).apply {
+            isAppearanceLightStatusBars = !dark
+            isAppearanceLightNavigationBars = !dark
+        }
+    }
+
+    /**
+     * Launch overlay painted in the app colours: it looks exactly like the native
+     * splash screen, so the hand-off to the WebView stays invisible for the user.
+     */
+    private fun buildSplashOverlay(): View {
+        val dark = isDarkThemeChosen()
+        val bg = Color.parseColor(if (dark) "#09090B" else "#F8F8FA")
+        val fg = Color.parseColor(if (dark) "#F4F4F6" else "#09090B")
+        val muted = Color.parseColor(if (dark) "#8A8A96" else "#71717A")
+
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+
+        val wordmark = TextView(this).apply {
+            text = "IGseek"
+            setTextColor(fg)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 28f)
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            letterSpacing = -0.02f
+        }
+
+        val caption = TextView(this).apply {
+            text = "AI copilot for creators & builders"
+            setTextColor(muted)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            gravity = Gravity.CENTER
+        }
+
+        val spinner = ProgressBar(this).apply {
+            indeterminateTintList = android.content.res.ColorStateList.valueOf(
+                Color.parseColor("#EF4444")
+            )
+            val sizePx = TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_DIP, 22f, resources.displayMetrics
+            ).toInt()
+            layoutParams = LinearLayout.LayoutParams(sizePx, sizePx).apply {
+                topMargin = TypedValue.applyDimension(
+                    TypedValue.COMPLEX_UNIT_DIP, 22f, resources.displayMetrics
+                ).toInt()
+            }
+        }
+
+        val captionParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply {
+            topMargin = TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_DIP, 6f, resources.displayMetrics
+            ).toInt()
+        }
+
+        column.addView(wordmark)
+        column.addView(caption, captionParams)
+        column.addView(spinner)
+
+        return FrameLayout(this).apply {
+            setBackgroundColor(bg)
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            addView(column)
+            isClickable = true
+        }
+    }
+
+    private fun hideSplash() {
+        if (splashHidden) return
+        splashHidden = true
+        val overlay = splashOverlay ?: return
+        splashOverlay = null
+        overlay.animate()
+            .alpha(0f)
+            .setDuration(180L)
+            .withEndAction {
+                try {
+                    rootLayout.removeView(overlay)
+                } catch (_: Exception) {
+                }
+            }
+            .start()
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun configureSettings(settings: WebSettings, isPopup: Boolean = false) {
@@ -289,6 +428,7 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
 
         nativeBridge = NativeStorageBridge(this)
+        applyWindowChrome()
 
         val cookieManager = CookieManager.getInstance()
         cookieManager.setAcceptCookie(true)
@@ -298,6 +438,14 @@ class MainActivity : AppCompatActivity() {
             addJavascriptInterface(nativeBridge, "IGseekNativeBridge")
             cookieManager.setAcceptThirdPartyCookies(this, true)
 
+            // Same background as the page: no white flash while the first frame is drawn.
+            setBackgroundColor(bodyBg)
+            overScrollMode = View.OVER_SCROLL_NEVER
+            isVerticalScrollBarEnabled = false
+            isHorizontalScrollBarEnabled = false
+            val debuggable = (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
+            WebView.setWebContentsDebuggingEnabled(debuggable)
+
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                     return handleNonHttpScheme(request?.url?.toString(), view)
@@ -306,6 +454,22 @@ class MainActivity : AppCompatActivity() {
                 @Deprecated("Deprecated in Java")
                 override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
                     return handleNonHttpScheme(url, view)
+                }
+
+                override fun onPageFinished(view: WebView?, url: String?) {
+                    super.onPageFinished(view, url)
+                    // Fallback in case the site could not reach the JS bridge in time.
+                    view?.postDelayed({ hideSplash() }, 350L)
+                }
+
+                override fun onReceivedError(
+                    view: WebView?,
+                    request: WebResourceRequest?,
+                    error: WebResourceError?
+                ) {
+                    super.onReceivedError(view, request, error)
+                    // Never leave the user stuck on the launch overlay when offline.
+                    if (request?.isForMainFrame == true) hideSplash()
                 }
             }
 
@@ -329,10 +493,26 @@ class MainActivity : AppCompatActivity() {
                 }
             }
 
-            loadUrl(TARGET_URL)
         }
 
-        setContentView(webView)
+        rootLayout = FrameLayout(this).apply {
+            setBackgroundColor(bodyBg)
+        }
+        rootLayout.addView(
+            webView,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
+
+        // Painted immediately, removed only once the web build reports a rendered frame.
+        val overlay = buildSplashOverlay()
+        splashOverlay = overlay
+        rootLayout.addView(overlay)
+
+        setContentView(rootLayout)
+        webView.loadUrl(targetUrl)
     }
 
     override fun onPause() {
@@ -368,6 +548,10 @@ class MainActivity : AppCompatActivity() {
             fileUploadCallback?.onReceiveValue(results)
             fileUploadCallback = null
         }
+    }
+
+    companion object {
+        const val EXTRA_TARGET_URL = "igseek.target_url"
     }
 
     override fun onBackPressed() {

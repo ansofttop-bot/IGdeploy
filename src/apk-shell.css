@@ -1,0 +1,96 @@
+/* ==========================================================================
+   APK (WebView) shell
+   --------------------------------------------------------------------------
+   Applied only when <html data-runtime="apk"> is set (see src/lib/app-runtime.ts).
+   Nothing in this file touches the regular browser build: every rule is scoped
+   under `html.apk-shell`, so the web UI stays byte-for-byte the same in a tab.
+
+   Goal: the WebView must feel like the native IGseek app — same safe areas,
+   same full-width floating dock, no browser-ish affordances, no rubber-banding.
+   ========================================================================== */
+
+html.apk-shell {
+  --apk-dock-height: 62px;
+  --apk-dock-inset: 8px;
+  --apk-safe-top: env(safe-area-inset-top, 0px);
+  --apk-safe-bottom: env(safe-area-inset-bottom, 0px);
+  --apk-content-pad-bottom: calc(
+    var(--apk-dock-height) + var(--apk-dock-inset) * 2 + var(--apk-safe-bottom) + 12px
+  );
+
+  overscroll-behavior-y: none;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+html.apk-shell body {
+  overscroll-behavior-y: none;
+  -webkit-tap-highlight-color: transparent;
+  background-color: var(--background);
+}
+
+/* No rubber-band / pull-to-refresh and no desktop scrollbars inside the app. */
+html.apk-shell ::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+}
+
+html.apk-shell ::-webkit-scrollbar-thumb {
+  background: transparent;
+}
+
+/* Native chrome (dock, header, drawer) never gets selected or long-pressed. */
+html.apk-shell .apk-chrome,
+html.apk-shell .apk-chrome * {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+/* Status-bar area: the native window is edge-to-edge, so the page paints it. */
+html.apk-shell main > header {
+  padding-top: calc(0.5rem + var(--apk-safe-top));
+}
+
+/* Keep fixed-bottom UI (composer, sheets) clear of the navigation bar. */
+html.apk-shell .apk-safe-bottom {
+  padding-bottom: var(--apk-safe-bottom);
+}
+
+/* Content that sits under the floating dock gets room to breathe. */
+html.apk-shell .apk-with-dock {
+  padding-bottom: var(--apk-content-pad-bottom);
+}
+
+/* Dock itself: full width, floating, exactly like IGseekFloatingDock on Android. */
+html.apk-shell .apk-dock {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: calc(var(--apk-dock-inset) + var(--apk-safe-bottom));
+  z-index: 45;
+  padding: 0 14px;
+  pointer-events: none;
+}
+
+html.apk-shell .apk-dock-panel {
+  pointer-events: auto;
+  border-radius: 24px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  background: color-mix(in srgb, var(--surface) 96%, transparent);
+  box-shadow: 0 18px 34px -18px rgba(0, 0, 0, 0.55);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+}
+
+html.apk-shell.dark .apk-dock-panel {
+  background: rgba(20, 20, 25, 0.96);
+  border-color: rgba(255, 255, 255, 0.11);
+}
+
+html.apk-shell.light .apk-dock-panel,
+html.apk-shell:not(.dark) .apk-dock-panel {
+  background: rgba(255, 255, 255, 0.97);
+  border-color: rgba(9, 9, 11, 0.13);
+}
