@@ -26,6 +26,8 @@ import {
   syncDocToServerApi,
   deleteDocsFromServerApi,
   restoreSessionImagesForDoc,
+  markDocsDeleted,
+  getDeletedDocIds,
 } from "./firebase-service";
 
 export const CLOUD_UID_KEY = "igseek:cloud_uid";
@@ -280,16 +282,27 @@ function parseIsoMs(val: unknown): number {
 /**
  * Subscribes to user-owned documents on a collection, combining real-time local + `/api/sync`
  * server backup with Firestore listeners (and automatically falling back when Firestore hits 429 quota).
+ *
+ * When `opts.chatId` is given the Firestore listener is scoped to that chat only (instead of reading
+ * every message of the account on each chat switch, which quickly burned the Firestore read quota and
+ * silently switched the client into "local only" mode — the root cause of chats not syncing).
  */
 function subscribeDualOwnerCollection(
   collectionName: string,
   uid: string,
   onDocs: (docs: Array<{ id: string; data: Record<string, any> }>) => void,
   onError?: (err: unknown) => void,
+  opts?: { chatId?: string },
 ): Unsubscribe {
   if (!uid || uid === "guest" || uid.startsWith("local_")) {
     return () => {};
   }
+
+  const scopeChatId = opts?.chatId ? String(opts.chatId) : "";
+  const matchesScope = (data: Record<string, any> | undefined | null) => {
+    if (!scopeChatId) return true;
+    return String(data?.chat_id || data?.chatId || "") === scopeChatId;
+  };
 
   let disposed = false;
   let unsubSnake: Unsubscribe | null = null;
@@ -303,6 +316,20 @@ function subscribeDualOwnerCollection(
   let fallbackReady = false;
   let snakeFailed = false;
   let camelFailed = false;
+  /** Firestore delivered at least one snapshot confirmed by the backend (not only from cache). */
+  let firestoreServerSynced = false;
+  /** Ids returned by the `/api/sync` backup (null until the fetch resolves). */
+  let serverIds: Set<string> | null = null;
+  let reconciled = false;
+
+  const RECENT_LOCAL_WRITE_MS = 10 * 60_000;
+  const docTimestampMs = (data: Record<string, any>) =>
+    Math.max(
+      parseIsoMs(data?.updated_at),
+      parseIsoMs(data?.updatedAt),
+      parseIsoMs(data?.created_at),
+      parseIsoMs(data?.createdAt),
+    );
 
   const refreshLocalFallback = () => {
     const store = readLocalCollection(collectionName);
@@ -310,25 +337,102 @@ function subscribeDualOwnerCollection(
     for (const [id, raw] of Object.entries(store)) {
       if (!raw || typeof raw !== "object") continue;
       const docOwner = raw.user_id || raw.userId;
-      if (!docOwner || docOwner === uid) {
+      if ((!docOwner || docOwner === uid) && matchesScope(raw)) {
         fallbackMap.set(id, raw);
       }
     }
     fallbackReady = true;
   };
 
+  const isFirestoreLive = () =>
+    firestoreServerSynced && !snakeFailed && !isClientFirestoreQuotaExceeded();
+
   const emit = () => {
     if (disposed) return;
     if (!snakeReady && !snakeFailed && !camelReady && !camelFailed && !fallbackReady) return;
+    const deletedIds = getDeletedDocIds(collectionName);
+    const live = isFirestoreLive();
+    const now = Date.now();
     const merged = new Map<string, Record<string, any>>();
-    for (const [id, data] of fallbackMap.entries()) merged.set(id, data);
+    for (const [id, data] of fallbackMap.entries()) {
+      if (live && !snakeMap.has(id) && !camelMap.has(id)) {
+        // Firestore is authoritative while it is reachable: a cached doc that Firestore does not
+        // know about is either a very fresh local write or a stale copy of a doc deleted elsewhere.
+        const isRecent = now - docTimestampMs(data) < RECENT_LOCAL_WRITE_MS;
+        const isOnServerBackup = serverIds?.has(id) ?? false;
+        if (!isRecent && !isOnServerBackup) continue;
+      }
+      merged.set(id, data);
+    }
     for (const [id, data] of camelMap.entries()) merged.set(id, data);
     for (const [id, data] of snakeMap.entries()) merged.set(id, data);
+    for (const id of deletedIds) merged.delete(id);
     const list = Array.from(merged.entries()).map(([id, data]) => ({
       id,
       data: restoreSessionImagesForDoc(id, { ...data }),
     }));
     onDocs(list);
+  };
+
+  /**
+   * One-time two-way repair once both Firestore and the `/api/sync` backup answered:
+   * - docs that only exist locally + on the backup (written while Firestore quota was exhausted)
+   *   are pushed to Firestore so other browsers / the Android app can see them;
+   * - Firestore docs missing on the backup are mirrored there.
+   */
+  const reconcile = () => {
+    if (reconciled || disposed || !serverIds || !isFirestoreLive()) return;
+    reconciled = true;
+    const deletedIds = getDeletedDocIds(collectionName);
+    let pushedToFirestore = 0;
+    for (const [id, data] of fallbackMap.entries()) {
+      if (pushedToFirestore >= 25) break;
+      if (snakeMap.has(id) || camelMap.has(id) || deletedIds.has(id) || !serverIds.has(id)) continue;
+      if ((data.user_id || data.userId) !== uid) continue;
+      pushedToFirestore += 1;
+      const { id: _omit, ...payload } = data;
+      void setDoc(doc(db, collectionName, id), payload, { merge: true }).catch((err) => {
+        if (isFirestoreQuotaError(err)) tripClientFirestoreQuota();
+      });
+    }
+    let mirrored = 0;
+    for (const [id, data] of snakeMap.entries()) {
+      if (mirrored >= 30) break;
+      if (serverIds.has(id)) continue;
+      mirrored += 1;
+      void syncDocToServerApi(collectionName, id, { id, ...data });
+    }
+  };
+
+  const applySnapshotToLocal = (snap: any, target: Map<string, Record<string, any>>) => {
+    target.clear();
+    for (const d of snap.docs) {
+      target.set(d.id, d.data() as Record<string, any>);
+    }
+    const changes = typeof snap.docChanges === "function" ? snap.docChanges() : [];
+    if (changes.length === 0) return;
+    const store = readLocalCollection(collectionName);
+    let updatedLocal = false;
+    const removedIds: string[] = [];
+    for (const change of changes) {
+      const id = change.doc.id;
+      if (change.type === "removed") {
+        if (!snap.metadata?.fromCache) {
+          if (id in store) {
+            delete store[id];
+            updatedLocal = true;
+          }
+          removedIds.push(id);
+        }
+        continue;
+      }
+      store[id] = { ...(store[id] || {}), id, ...(change.doc.data() as Record<string, any>) };
+      updatedLocal = true;
+    }
+    if (removedIds.length > 0) markDocsDeleted(collectionName, removedIds);
+    if (updatedLocal) {
+      writeLocalCollection(collectionName, store);
+    }
   };
 
   // 1. Immediately emit cached local documents so UI is never blank
@@ -352,19 +456,12 @@ function subscribeDualOwnerCollection(
   }
 
   // 3. Pull latest documents from `/api/sync` server database
-  void fetchDocsFromServerApi(collectionName).then((serverDocs) => {
+  void fetchDocsFromServerApi(collectionName, scopeChatId ? { chatId: scopeChatId } : undefined).then((serverDocs) => {
     if (disposed) return;
-    if (serverDocs.length > 0) {
-      const store = readLocalCollection(collectionName);
-      for (const d of serverDocs) {
-        const docId = String(d.id || "");
-        if (!docId) continue;
-        store[docId] = { ...(store[docId] || {}), ...d, id: docId };
-      }
-      writeLocalCollection(collectionName, store);
-    }
+    serverIds = new Set(serverDocs.map((d) => String(d?.id || "")).filter(Boolean));
     refreshLocalFallback();
     emit();
+    reconcile();
   });
 
   void waitForCloudAuth(uid).then((activeUid) => {
@@ -378,26 +475,19 @@ function subscribeDualOwnerCollection(
       return;
     }
 
-    const qSnake = query(collection(db, collectionName), where("user_id", "==", activeUid));
+    const scopeConstraints = (ownerField: string, chatField: string) =>
+      scopeChatId
+        ? [where(ownerField, "==", activeUid), where(chatField, "==", scopeChatId)]
+        : [where(ownerField, "==", activeUid)];
+
+    const qSnake = query(collection(db, collectionName), ...scopeConstraints("user_id", "chat_id"));
     const attachCamelFallback = () => {
       if (disposed || unsubCamel || isClientFirestoreQuotaExceeded()) return;
-      const qCamel = query(collection(db, collectionName), where("userId", "==", activeUid));
+      const qCamel = query(collection(db, collectionName), ...scopeConstraints("userId", "chatId"));
       unsubCamel = onSnapshot(
         qCamel,
         (snap) => {
-          camelMap.clear();
-          const store = readLocalCollection(collectionName);
-          let updatedLocal = false;
-          for (const d of snap.docs) {
-            const data = d.data() as Record<string, any>;
-            camelMap.set(d.id, data);
-            store[d.id] = { id: d.id, ...data };
-            updatedLocal = true;
-            void syncDocToServerApi(collectionName, d.id, { id: d.id, ...data });
-          }
-          if (updatedLocal) {
-            writeLocalCollection(collectionName, store);
-          }
+          applySnapshotToLocal(snap, camelMap);
           camelReady = true;
           emit();
         },
@@ -419,25 +509,15 @@ function subscribeDualOwnerCollection(
     unsubSnake = onSnapshot(
       qSnake,
       (snap) => {
-        snakeMap.clear();
-        const store = readLocalCollection(collectionName);
-        let updatedLocal = false;
-        for (const d of snap.docs) {
-          const data = d.data() as Record<string, any>;
-          snakeMap.set(d.id, data);
-          store[d.id] = { id: d.id, ...data };
-          updatedLocal = true;
-          void syncDocToServerApi(collectionName, d.id, { id: d.id, ...data });
-        }
-        if (updatedLocal) {
-          writeLocalCollection(collectionName, store);
-        }
+        applySnapshotToLocal(snap, snakeMap);
         snakeReady = true;
+        if (!snap.metadata.fromCache) firestoreServerSynced = true;
         // Only open legacy userId listener if primary user_id returned zero docs
         if (snap.empty && !unsubCamel && !isClientFirestoreQuotaExceeded()) {
           attachCamelFallback();
         }
         emit();
+        reconcile();
       },
       (err) => {
         snakeFailed = true;
@@ -536,7 +616,7 @@ export function subscribeCloudChats(
           chat_type: (data.chat_type ?? data.chatType) as string | undefined,
         }))
         .sort((a, b) => parseIsoMs(b.updated_at) - parseIsoMs(a.updated_at))
-        .slice(0, 250);
+        .slice(0, 1000);
       patchCloudSyncDomain(uid, "chats", list.length);
       onChats(list);
     },
@@ -612,7 +692,7 @@ export function subscribeCloudChatMessages(
       return parseIsoMs(a.created_at) - parseIsoMs(b.created_at);
     });
     onMessages(filtered);
-  });
+  }, undefined, { chatId });
 }
 
 // ─── Real-Time Memories Sync (Direct Firestore Client SDK) ───────────────────

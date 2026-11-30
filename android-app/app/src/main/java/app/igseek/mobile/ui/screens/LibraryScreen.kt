@@ -83,12 +83,8 @@ import app.igseek.mobile.ui.theme.LocalIGseekPalette
 
 private fun decodeLibraryBitmap(dataUrl: String?): Bitmap? {
     if (dataUrl.isNullOrBlank()) return null
-    return runCatching {
-        val b64 = dataUrl.substringAfter("base64,", "")
-        if (b64.isBlank()) return@runCatching null
-        val bytes = Base64.decode(b64, Base64.DEFAULT)
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-    }.getOrNull()
+    // Downsampled decode (never throws, OOM included) — full-size decoding crashed the app.
+    return app.igseek.mobile.data.local.ImageBlobStore.decodeBitmap(dataUrl, 900)
 }
 
 private fun formatFileSize(bytes: Long): String {

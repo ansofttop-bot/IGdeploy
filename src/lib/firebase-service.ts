@@ -576,6 +576,63 @@ export function readLocalCollection(collectionName: string): Record<string, any>
   }
 }
 
+const TOMBSTONE_PREFIX = 'igseek_tombstones_';
+const TOMBSTONE_TTL_MS = 45 * 24 * 60 * 60_000;
+const TOMBSTONE_MAX = 3000;
+
+function readTombstones(collectionName: string): Record<string, number> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(`${TOMBSTONE_PREFIX}${collectionName}`);
+    const parsed = raw ? JSON.parse(raw) : {};
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Remembers ids of documents deleted on this device, so that stale copies coming back from
+ * the local cache or the `/api/sync` backup never "resurrect" them in the UI.
+ */
+export function markDocsDeleted(collectionName: string, ids: Array<string | null | undefined>): void {
+  if (typeof window === 'undefined') return;
+  const clean = ids.map((id) => String(id || '')).filter(Boolean);
+  if (clean.length === 0) return;
+  try {
+    const now = Date.now();
+    const current = readTombstones(collectionName);
+    for (const id of clean) current[id] = now;
+    const entries = Object.entries(current)
+      .filter(([, ts]) => typeof ts === 'number' && now - ts < TOMBSTONE_TTL_MS)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, TOMBSTONE_MAX);
+    window.localStorage.setItem(`${TOMBSTONE_PREFIX}${collectionName}`, JSON.stringify(Object.fromEntries(entries)));
+  } catch {
+  }
+}
+
+export function unmarkDocsDeleted(collectionName: string, ids: Array<string | null | undefined>): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const current = readTombstones(collectionName);
+    let changed = false;
+    for (const id of ids) {
+      const key = String(id || '');
+      if (key && key in current) {
+        delete current[key];
+        changed = true;
+      }
+    }
+    if (changed) window.localStorage.setItem(`${TOMBSTONE_PREFIX}${collectionName}`, JSON.stringify(current));
+  } catch {
+  }
+}
+
+export function getDeletedDocIds(collectionName: string): Set<string> {
+  return new Set(Object.keys(readTombstones(collectionName)));
+}
+
 export function writeLocalCollection(collectionName: string, data: Record<string, any>) {
   if (typeof window === 'undefined') return;
   const key = `${LOCAL_DB_PREFIX}${collectionName}`;
@@ -710,8 +767,10 @@ export async function fetchDocsFromServerApi(
     const json = (await res.json()) as { docs?: Array<Record<string, any>> };
     if (!Array.isArray(json?.docs)) return [];
     const store = readLocalCollection(collectionName);
+    const deletedIds = getDeletedDocIds(collectionName);
+    const liveDocs = json.docs.filter((d) => d?.id && !deletedIds.has(String(d.id)));
     let changed = false;
-    for (const d of json.docs) {
+    for (const d of liveDocs) {
       if (d?.id) {
         store[String(d.id)] = { ...(store[String(d.id)] || {}), ...d };
         changed = true;
@@ -720,7 +779,7 @@ export async function fetchDocsFromServerApi(
     if (changed) {
       writeLocalCollection(collectionName, store);
     }
-    return json.docs;
+    return liveDocs;
   } catch {
     return [];
   }
@@ -1254,6 +1313,7 @@ class FirestoreQueryBuilder<T = any> {
         if ('isSaved' in toSave && !('is_saved' in toSave)) toSave.is_saved = toSave.isSaved;
 
         toSave = this.fitRecordToFirestoreLimit(toSave);
+        unmarkDocsDeleted(this.collectionName, [docId]);
         store[docId] = { ...(store[docId] || {}), ...toSave };
         void syncDocToServerApi(this.collectionName, docId, toSave);
         return { docId, toSave, normalized: normalizeDocData(docId, toSave) };
@@ -1414,8 +1474,10 @@ class FirestoreQueryBuilder<T = any> {
       const store = readLocalCollection(this.collectionName);
       if (field === 'id') {
         delete store[value];
+        markDocsDeleted(this.collectionName, [String(value)]);
         void deleteDocsFromServerApi(this.collectionName, { docId: String(value) });
       } else {
+        const removedIds: string[] = [];
         const uid = getLocalFallbackUser()?.uid || auth.currentUser?.uid;
         for (const [docId, docData] of Object.entries(store)) {
           const row = docData as any;
@@ -1426,8 +1488,10 @@ class FirestoreQueryBuilder<T = any> {
             (!uid || field === 'user_id' || field === 'userId' || row.user_id === uid || row.userId === uid)
           ) {
             delete store[docId];
+            removedIds.push(docId);
           }
         }
+        markDocsDeleted(this.collectionName, removedIds);
         if (field === 'chat_id' || field === 'chatId') {
           void deleteDocsFromServerApi(this.collectionName, { chatId: String(value) });
         } else {
@@ -1458,6 +1522,7 @@ class FirestoreQueryBuilder<T = any> {
           tripClientFirestoreQuota();
         }
       }
+      markDocsDeleted(this.collectionName, Array.from(seen));
       await Promise.all(
         refs.map((r) => deleteDoc(r).catch(() => {})),
       );
@@ -1490,6 +1555,7 @@ class FirestoreQueryBuilder<T = any> {
                   constraints.unshift(where('user_id', '==', uid));
                 }
                 const snap = await getDocs(query(collection(db, this.collectionName), ...constraints));
+                markDocsDeleted(this.collectionName, snap.docs.map((d) => d.id));
                 await Promise.all(snap.docs.map((d) => deleteDoc(d.ref).catch(() => {})));
               } catch (err) {
                 if (isFirestoreQuotaError(err)) {
@@ -1517,6 +1583,7 @@ class FirestoreQueryBuilder<T = any> {
           },
           gt: async (gtField: string, gtValue: any) => {
             const store = readLocalCollection(this.collectionName);
+            const gtRemovedIds: string[] = [];
             const uidLocal = getLocalFallbackUser()?.uid || auth.currentUser?.uid;
             for (const [docId, docData] of Object.entries(store)) {
               const row = docData as any;
@@ -1526,9 +1593,14 @@ class FirestoreQueryBuilder<T = any> {
                 (!uidLocal || field === 'user_id' || field === 'userId' || row.user_id === uidLocal || row.userId === uidLocal)
               ) {
                 delete store[docId];
+                gtRemovedIds.push(docId);
               }
             }
             writeLocalCollection(this.collectionName, store);
+            markDocsDeleted(this.collectionName, gtRemovedIds);
+            for (const docId of gtRemovedIds) {
+              void deleteDocsFromServerApi(this.collectionName, { docId });
+            }
             if (isUsingLocalDb() || !auth.currentUser) {
               return { error: null };
             }
@@ -1548,11 +1620,12 @@ class FirestoreQueryBuilder<T = any> {
                 );
                 docsToCheck = snap.docs.filter((d) => (d.data() as any)?.[field] === value);
               }
-              await Promise.all(
-                docsToCheck
-                  .filter((d) => (d.data() as any)?.[gtField] > gtValue)
-                  .map((d) => deleteDoc(d.ref).catch(() => {})),
-              );
+              const remoteToDelete = docsToCheck.filter((d) => (d.data() as any)?.[gtField] > gtValue);
+              markDocsDeleted(this.collectionName, remoteToDelete.map((d) => d.id));
+              for (const d of remoteToDelete) {
+                if (!gtRemovedIds.includes(d.id)) void deleteDocsFromServerApi(this.collectionName, { docId: d.id });
+              }
+              await Promise.all(remoteToDelete.map((d) => deleteDoc(d.ref).catch(() => {})));
               return { error: null };
             } catch (err: any) {
               return { error: err };
@@ -1564,20 +1637,38 @@ class FirestoreQueryBuilder<T = any> {
         if (!Array.isArray(values) || values.length === 0) {
           return { error: null };
         }
-        if (isUsingLocalDb()) {
+        {
+          // Always purge the local cache and the `/api/sync` backup, otherwise deleted docs
+          // come back on the next snapshot/refresh (e.g. edited-away replies piling up again).
           const store = readLocalCollection(this.collectionName);
+          const removedIds: string[] = [];
           if (field === 'id') {
-            for (const val of values) delete store[val];
+            for (const val of values) {
+              delete store[val];
+              removedIds.push(String(val));
+            }
           } else {
-            const uid = getLocalFallbackUser()?.uid;
+            const uid = getLocalFallbackUser()?.uid || auth.currentUser?.uid;
             for (const [docId, docData] of Object.entries(store)) {
               const row = docData as any;
               if (values.includes(row?.[field]) && (!uid || row.user_id === uid || row.userId === uid)) {
                 delete store[docId];
+                removedIds.push(docId);
               }
             }
           }
+          markDocsDeleted(this.collectionName, removedIds);
           writeLocalCollection(this.collectionName, store);
+          for (const docId of removedIds) {
+            void deleteDocsFromServerApi(this.collectionName, { docId });
+          }
+          if (field !== 'id') {
+            for (const val of values) {
+              void deleteDocsFromServerApi(this.collectionName, { field, value: val });
+            }
+          }
+        }
+        if (isUsingLocalDb()) {
           return { error: null };
         }
 
@@ -1598,6 +1689,7 @@ class FirestoreQueryBuilder<T = any> {
             const snap = await getDocs(
               query(collection(db, this.collectionName), ...constraints),
             );
+            markDocsDeleted(this.collectionName, snap.docs.map((d) => d.id));
             for (const d of snap.docs) {
               try {
                 await deleteDoc(d.ref);

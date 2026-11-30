@@ -682,6 +682,14 @@ function Index() {
 
   const [prefsHydrated, setPrefsHydrated] = useState(false);
   const savingChatIdRef = useRef<string | null>(null);
+  /**
+   * Ids of messages that exist in the UI but are not (fully) persisted yet. The cloud/local
+   * subscription must never drop them, otherwise the assistant bubble disappears mid-stream and the
+   * reply only becomes visible after a page reload.
+   */
+  const pendingLocalMsgIdsRef = useRef<Set<string>>(new Set());
+  /** Messages removed by the user (edit-rewind / delete): an aborted stream must not re-save them. */
+  const discardedMsgIdsRef = useRef<Set<string>>(new Set());
   const [projects, setProjects] = useState<Array<{ id: string; name: string; updated_at: string }>>([]);
 
   const [gmailAuthOpen, setGmailAuthOpen] = useState(false);
@@ -1074,12 +1082,23 @@ function Index() {
         });
 
         const mappedIds = new Set(mapped.map((m) => m.id));
-        const unsyncedTailWithImages = prev.filter(
+        const pendingIds = pendingLocalMsgIdsRef.current;
+        const liveStreamingIds = streamingMsgIdsRef.current;
+        const unsyncedTail = prev.filter(
           (m) =>
             !mappedIds.has(m.id) &&
-            m.images?.some((img) => typeof img.dataUrl === "string" && img.dataUrl.startsWith("data:image/")),
+            (pendingIds.has(m.id) ||
+              liveStreamingIds.has(m.id) ||
+              m.images?.some((img) => typeof img.dataUrl === "string" && img.dataUrl.startsWith("data:image/"))),
         );
-        return unsyncedTailWithImages.length > 0 ? [...mapped, ...unsyncedTailWithImages] : mapped;
+        // Keep locally-streamed content if the stored copy is still behind (e.g. partial save).
+        const reconciled = mapped.map((m) => {
+          if (!pendingIds.has(m.id) && !liveStreamingIds.has(m.id)) return m;
+          const local = prevById.get(m.id);
+          if (!local) return m;
+          return (local.content?.length ?? 0) >= (m.content?.length ?? 0) ? { ...m, ...local } : m;
+        });
+        return unsyncedTail.length > 0 ? [...reconciled, ...unsyncedTail] : reconciled;
       });
     });
     return () => {
@@ -2051,6 +2070,8 @@ function Index() {
     const currentAssistantMsg: ChatMessage = { ...assistantMsg };
     const jobKey = chatId ?? "__pending__";
 
+    pendingLocalMsgIdsRef.current.add(assistantMsg.id);
+    streamingMsgIdsRef.current = new Set(streamingMsgIdsRef.current).add(assistantMsg.id);
     setStreamingMsgIds((prev) => new Set(prev).add(assistantMsg.id));
     backgroundJobsRef.current.set(jobKey, {
       chatId: jobKey,
@@ -2074,11 +2095,18 @@ function Index() {
       const job = backgroundJobsRef.current.get(jobKey);
       if (job) job.assistantMsg = { ...currentAssistantMsg };
       if (activeChatIdRef.current === chatId) {
-        setMessages((prev) =>
-          prev.map((m) =>
-            m.id === assistantMsg.id ? { ...currentAssistantMsg } : m,
-          ),
-        );
+        setMessages((prev) => {
+          let found = false;
+          const next = prev.map((m) => {
+            if (m.id !== assistantMsg.id) return m;
+            found = true;
+            return { ...currentAssistantMsg };
+          });
+          // The bubble could have been dropped by a concurrent storage snapshot — re-attach it
+          // instead of silently streaming into nowhere (reply visible only after reload).
+          if (found || discardedMsgIdsRef.current.has(assistantMsg.id)) return next;
+          return [...next, { ...currentAssistantMsg }];
+        });
       }
     };
     const updateLiveUi = (immediate = false) => {
@@ -2640,7 +2668,9 @@ function Index() {
       if (activeChatReceiptRef.current === receipt) {
         activeChatReceiptRef.current = null;
       }
-      backgroundJobsRef.current.delete(jobKey);
+      // A newer turn (edit / regenerate) may already own this chat slot — don't clobber it.
+      const ownsJobSlot = backgroundJobsRef.current.get(jobKey)?.controller === controller;
+      if (ownsJobSlot) backgroundJobsRef.current.delete(jobKey);
       setStreamingMsgIds((prev) => {
         const next = new Set(prev);
         next.delete(assistantMsg.id);
@@ -2695,14 +2725,16 @@ function Index() {
         updateLiveUi(true);
       }
       if (chatId) {
-        setGeneratingChatIds((prev) => {
-          const next = new Set(prev);
-          next.delete(chatId);
-          return next;
-        });
+        if (ownsJobSlot || !backgroundJobsRef.current.has(chatId)) {
+          setGeneratingChatIds((prev) => {
+            const next = new Set(prev);
+            next.delete(chatId);
+            return next;
+          });
+        }
 
         const asst = currentAssistantMsg;
-        if (user && !deletedChatIdsRef.current.has(chatId)) {
+        if (user && !deletedChatIdsRef.current.has(chatId) && !discardedMsgIdsRef.current.has(asst.id)) {
           const forGuest = isGuest || user.id === GUEST_ID;
           const nowIso = new Date().toISOString();
           if (forGuest) {
@@ -2812,6 +2844,8 @@ function Index() {
                 if (savingChatIdRef.current === chatId) {
                   savingChatIdRef.current = null;
                 }
+                pendingLocalMsgIdsRef.current.delete(asst.id);
+                if (chatEnsureMeta?.userMsg) pendingLocalMsgIdsRef.current.delete(chatEnsureMeta.userMsg.id);
               }
             })();
           }
@@ -2864,7 +2898,13 @@ function Index() {
       savingChatIdRef.current = chatId;
     }
 
-    // Mark message & chat as actively streaming synchronously BEFORE rendering the empty assistant bubble
+    // Mark message & chat as actively streaming synchronously BEFORE rendering the empty assistant bubble.
+    // Refs are updated right away too: the local-DB write of the user message below fires the storage
+    // subscription synchronously, before React re-renders and refreshes these refs.
+    pendingLocalMsgIdsRef.current.add(userMsg.id);
+    pendingLocalMsgIdsRef.current.add(assistantMsg.id);
+    streamingMsgIdsRef.current = new Set(streamingMsgIdsRef.current).add(assistantMsg.id);
+    if (chatId) generatingChatIdsRef.current = new Set(generatingChatIdsRef.current).add(chatId);
     setStreamingMsgIds((prev) => new Set(prev).add(assistantMsg.id));
     if (chatId) {
       setGeneratingChatIds((prev) => new Set(prev).add(chatId!));
@@ -2994,6 +3034,13 @@ function Index() {
       reasoning: thinking ? "" : undefined,
       timestamp: new Date().toLocaleTimeString(localeFor(lang), { hour: "2-digit", minute: "2-digit" }),
     };
+    pendingLocalMsgIdsRef.current.add(assistantMsg.id);
+    for (const id of removedIds) {
+      pendingLocalMsgIdsRef.current.delete(id);
+      discardedMsgIdsRef.current.add(id);
+    }
+    streamingMsgIdsRef.current = new Set(streamingMsgIdsRef.current).add(assistantMsg.id);
+    if (activeChatId) generatingChatIdsRef.current = new Set(generatingChatIdsRef.current).add(activeChatId);
     setStreamingMsgIds((prev) => new Set(prev).add(assistantMsg.id));
     if (activeChatId) {
       setGeneratingChatIds((prev) => new Set(prev).add(activeChatId));
@@ -3010,13 +3057,20 @@ function Index() {
         store.messages[activeChatId] = filtered;
         writeGuestStore(store);
       } else {
-        const targetChatId = activeChatId;
         editPreSavePromise = (async () => {
-          await supabase.from("chat_messages").update({ content: trimmed, position: idx }).eq("id", msgId);
+          // 1. Drop everything that came after the edited message (local cache, Firestore and the
+          //    /api/sync backup), so the conversation is "rewound" instead of new replies piling up.
           if (removedIds.length > 0) {
             await supabase.from("chat_messages").delete().in("id", removedIds);
           }
-          await supabase.from("chat_messages").delete().eq("chat_id", targetChatId).gt("position", idx);
+          // 2. Normalise positions of the kept messages: stored positions may have gaps (other
+          //    devices, deletions) and the new reply is saved at `idx + 1`.
+          await supabase.from("chat_messages").update({ content: trimmed, position: idx }).eq("id", msgId);
+          await Promise.all(
+            baseMessages.slice(0, idx).map((m, i) =>
+              supabase.from("chat_messages").update({ position: i }).eq("id", m.id).then(() => undefined, () => undefined),
+            ),
+          );
         })().catch((e) => console.error("Background edit sync error:", e));
       }
     }
@@ -3031,7 +3085,10 @@ function Index() {
     if (idx < 0 || messages[idx].role !== "assistant") return;
 
     const target = messages[idx];
-    const isProNow = subscriptionState.isPro;
+    // Reply history ("swipes") is always preserved. Previously it was wiped whenever the Pro status
+    // was not (yet) resolved, which made swipes disappear over time. Browsing old variants is still
+    // gated in selectMessageVariant.
+    const isProNow = true;
     let previousVariants: ChatMessageVariant[] = [];
     if (isProNow) {
       if (target.variants && target.variants.length > 0) {
@@ -3175,6 +3232,10 @@ function Index() {
       }
     }
 
+    for (const id of ids) {
+      pendingLocalMsgIdsRef.current.delete(id);
+      discardedMsgIdsRef.current.add(id);
+    }
     const nextMessages = messages.filter((m) => !ids.includes(m.id));
     setMessages(nextMessages);
     if (user && activeChatId) {

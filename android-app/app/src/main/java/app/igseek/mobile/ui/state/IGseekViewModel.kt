@@ -34,7 +34,10 @@ import app.igseek.mobile.data.models.SubscriptionInfo
 import app.igseek.mobile.data.models.TaskEventItem
 import app.igseek.mobile.notifications.IGseekNotificationManager
 import app.igseek.mobile.widget.IGseekQuickWidget
+import app.igseek.mobile.data.local.ImageBlobStore
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -484,15 +487,12 @@ class IGseekViewModel(application: Application) : AndroidViewModel(application) 
         // Fetch messages once for all chats only if cloud or local non-empty chats exist
         val hasLocalMsgs = localChatsBefore.any { store.listMessages(it.id).isNotEmpty() }
         if (remoteChats.isNotEmpty() || hasLocalMsgs) {
-            val groupedRemoteMsgs = runCatching { firestore.fetchAllUserMessages(session, 300) }.getOrDefault(emptyMap())
             val chatIdsToSync = (listOf(activeId) + remoteChats.take(5).map { it.id }).distinct()
             for (cid in chatIdsToSync) {
-                val remoteMsgs = groupedRemoteMsgs[cid].orEmpty()
-                val remoteMsgIds = remoteMsgs.map { it.id }.toSet()
-                store.listMessages(cid).filter { it.id !in remoteMsgIds && !it.isError }.forEachIndexed { idx, msg ->
-                    runCatching { firestore.syncMessage(session, msg, idx + 1) }
-                }
-                remoteMsgs.forEach { store.upsertMessage(it) }
+                val (remoteMsgs, authoritative) = runCatching {
+                    firestore.fetchMessagesForChatWithAuthority(session, cid)
+                }.getOrNull() ?: continue
+                runCatching { reconcileChatMessages(session, cid, remoteMsgs, authoritative) }
             }
         }
         val activeMessages = store.listMessages(activeId)
@@ -1186,15 +1186,81 @@ class IGseekViewModel(application: Application) : AndroidViewModel(application) 
             viewModelScope.launch {
                 val session = getFreshSession() ?: return@launch
                 if (!session.isCloudSynced) return@launch
-                val remoteMsgs = runCatching { firestore.fetchMessagesForChat(session, chatId) }.getOrDefault(emptyList())
-                if (remoteMsgs.isNotEmpty()) {
-                    remoteMsgs.forEach { store.upsertMessage(it) }
-                    if (_state.value.activeChatId == chatId) {
-                        _state.update { it.copy(messages = store.listMessages(chatId)) }
-                    }
+                val (remoteMsgs, authoritative) = runCatching {
+                    firestore.fetchMessagesForChatWithAuthority(session, chatId)
+                }.getOrNull() ?: return@launch
+                runCatching { reconcileChatMessages(session, chatId, remoteMsgs, authoritative) }
+                if (_state.value.activeChatId == chatId && !_state.value.isStreaming) {
+                    _state.update { it.copy(messages = store.listMessages(chatId)) }
                 }
             }
         }
+    }
+
+    /**
+     * Merges the cloud copy of a chat into the local DB:
+     * - remote fields win, but local-only data (swipe variants, images, bookmarks, events) is kept
+     *   when the remote copy lacks it (previously remote rows overwrote local swipes);
+     * - local messages that were removed on another device (e.g. rewound by editing an earlier
+     *   message on the web) are deleted instead of being re-uploaded and "piling up";
+     * - genuinely new local messages are uploaded.
+     */
+    private suspend fun reconcileChatMessages(
+        session: AuthSession,
+        chatId: String,
+        remoteMsgs: List<ChatMessageItem>,
+        authoritative: Boolean
+    ) {
+        val streamingId = activeStreamingMessage?.id
+        val local = store.listMessages(chatId)
+        val remoteIds = remoteMsgs.map { it.id }.toSet()
+        val latestRemoteMs = remoteMsgs.maxOfOrNull { it.createdAtMs } ?: 0L
+        val cutoffMs = System.currentTimeMillis() - 10 * 60_000L
+        local.filter { it.id !in remoteIds && it.id != streamingId }.forEach { msg ->
+            val removedRemotely = authoritative && remoteMsgs.isNotEmpty() &&
+                !msg.isQueuedOffline &&
+                msg.createdAtMs < cutoffMs &&
+                msg.createdAtMs < latestRemoteMs
+            if (removedRemotely) {
+                store.deleteMessage(msg.id)
+            } else if (!msg.isError && !msg.isQueuedOffline) {
+                val pos = local.indexOfFirst { it.id == msg.id }.coerceAtLeast(0)
+                runCatching { firestore.syncMessage(session, msg, pos) }
+            }
+        }
+        remoteMsgs.forEach { remote ->
+            if (remote.id == streamingId) return@forEach
+            store.upsertMessage(mergeRemoteMessage(remote, local.firstOrNull { it.id == remote.id }))
+        }
+    }
+
+    private fun mergeRemoteMessage(remote: ChatMessageItem, local: ChatMessageItem?): ChatMessageItem {
+        if (local == null) return remote
+        val useRemoteVariants = remote.variants.isNotEmpty() && remote.variants.size >= local.variants.size
+        val variants = if (useRemoteVariants) {
+            remote.variants.mapIndexed { i, v ->
+                val lv = local.variants.getOrNull(i)
+                if (v.images.isEmpty() && lv != null && lv.images.isNotEmpty() && lv.content == v.content) {
+                    v.copy(images = lv.images)
+                } else v
+            }
+        } else {
+            local.variants
+        }
+        val activeIdx = if (useRemoteVariants) remote.activeVariantIndex else local.activeVariantIndex
+        return remote.copy(
+            content = remote.content.ifBlank { local.content },
+            reasoning = remote.reasoning.ifBlank { local.reasoning },
+            images = remote.images.ifEmpty { local.images },
+            webSources = remote.webSources.ifEmpty { local.webSources },
+            calendarEvents = remote.calendarEvents.ifEmpty { local.calendarEvents },
+            taskEvents = remote.taskEvents.ifEmpty { local.taskEvents },
+            gmailEvents = remote.gmailEvents.ifEmpty { local.gmailEvents },
+            attachmentNames = remote.attachmentNames.ifEmpty { local.attachmentNames },
+            isBookmarked = local.isBookmarked,
+            variants = variants,
+            activeVariantIndex = activeIdx.coerceIn(0, (variants.size - 1).coerceAtLeast(0))
+        )
     }
 
     fun toggleSaveChat(chatId: String) {
@@ -1263,7 +1329,9 @@ class IGseekViewModel(application: Application) : AndroidViewModel(application) 
         val historyBefore = st.messages.take(targetIndex)
         if (historyBefore.none { it.role == "user" }) return
 
-        val existingVariants = if (st.subscription.isPro) {
+        // Swipe history is always preserved (it used to be wiped whenever Pro status was not loaded
+        // yet). Switching between versions is still a Pro feature in selectMessageVariant.
+        val existingVariants = run {
             when {
                 targetMsg.variants.isNotEmpty() -> {
                     val list = targetMsg.variants.toMutableList()
@@ -1289,8 +1357,6 @@ class IGseekViewModel(application: Application) : AndroidViewModel(application) 
                 )
                 else -> emptyList()
             }
-        } else {
-            emptyList()
         }
 
         executeChatStream(
@@ -1630,13 +1696,21 @@ class IGseekViewModel(application: Application) : AndroidViewModel(application) 
                         openProSheet()
                     },
                     onImage = { img ->
-                        if (!_state.value.subscription.isPro) {
-                            store.consumeFreeQuota("image", FREE_IMAGE_LIMIT, IMAGE_QUOTA_WINDOW_MS)
+                        try {
+                            if (!_state.value.subscription.isPro) {
+                                store.consumeFreeQuota("image", FREE_IMAGE_LIMIT, IMAGE_QUOTA_WINDOW_MS)
+                            }
+                            // Called on the IO thread: shrink multi-MB base64 photos right away so that
+                            // UI, SQLite and Firestore never have to deal with them (was crashing the app).
+                            val safeImg = img.copy(dataUrl = ImageBlobStore.compressDataUrl(img.dataUrl, 1600, 700_000))
+                            assistantMsg = assistantMsg.copy(images = (assistantMsg.images.filter { it.id != safeImg.id } + safeImg))
+                            activeStreamingMessage = assistantMsg
+                            _state.update { it.copy(pendingImage = null) }
+                            updateStreamingMessageInUi(assistantMsg)
+                            runCatching { store.upsertMessage(assistantMsg) }
+                        } catch (t: Throwable) {
+                            _state.update { it.copy(pendingImage = null) }
                         }
-                        assistantMsg = assistantMsg.copy(images = assistantMsg.images + img)
-                        activeStreamingMessage = assistantMsg
-                        _state.update { it.copy(pendingImage = null) }
-                        updateStreamingMessageInUi(assistantMsg)
                     },
                     onSources = { sources ->
                         assistantMsg = assistantMsg.copy(webSources = sources)
@@ -1687,7 +1761,15 @@ class IGseekViewModel(application: Application) : AndroidViewModel(application) 
                 activeStreamingMessage = null
                 val finalContent = result.content.ifBlank { assistantMsg.content.ifBlank { if (language == "en") "Done." else "Готово." } }
                 val finalReasoning = result.reasoning.ifBlank { assistantMsg.reasoning }
-                val finalImages = result.images.ifEmpty { assistantMsg.images }
+                val finalImages = if (assistantMsg.images.isNotEmpty()) {
+                    assistantMsg.images
+                } else {
+                    withContext(Dispatchers.IO) {
+                        result.images.map { img ->
+                            img.copy(dataUrl = ImageBlobStore.compressDataUrl(img.dataUrl, 1600, 700_000))
+                        }
+                    }
+                }
                 val finalSources = result.webSources.ifEmpty { assistantMsg.webSources }
                 val completedVariant = MessageVariant(
                     content = finalContent,
@@ -1696,11 +1778,8 @@ class IGseekViewModel(application: Application) : AndroidViewModel(application) 
                     webSources = finalSources,
                     createdAtMs = System.currentTimeMillis()
                 )
-                val finalVariants = if (isProNow) {
+                val finalVariants =
                     (if (previousVariants.isNotEmpty()) previousVariants + completedVariant else listOf(completedVariant)).takeLast(10)
-                } else {
-                    emptyList()
-                }
                 assistantMsg = assistantMsg.copy(
                     content = finalContent,
                     reasoning = finalReasoning,
@@ -1713,11 +1792,13 @@ class IGseekViewModel(application: Application) : AndroidViewModel(application) 
                     variants = finalVariants,
                     activeVariantIndex = (finalVariants.size - 1).coerceAtLeast(0)
                 )
-                store.upsertMessage(assistantMsg)
-                assistantMsg.images.forEach { img ->
-                    saveGeneratedImageToLibrary(img, silent = true)
+                val savedMsg = assistantMsg
+                runCatching { withContext(Dispatchers.IO) { store.upsertMessage(savedMsg) } }
+                savedMsg.images.forEach { img ->
+                    runCatching { saveGeneratedImageToLibrary(img, silent = true) }
                 }
-                val finalMsgs = store.listMessages(chatId)
+                val finalMsgs = runCatching { withContext(Dispatchers.IO) { store.listMessages(chatId) } }
+                    .getOrElse { _state.value.messages.map { m -> if (m.id == savedMsg.id) savedMsg else m } }
                 _state.update {
                     it.copy(
                         isStreaming = false,
@@ -1728,7 +1809,7 @@ class IGseekViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 IGseekQuickWidget.requestUpdate(app)
                 if (session != null && !session.isGuest) {
-                    firestore.syncMessage(session, assistantMsg, finalMsgs.size)
+                    runCatching { firestore.syncMessage(session, savedMsg, finalMsgs.size) }
                 }
             }.onFailure { err ->
                 activeStreamingMessage = null
@@ -1761,11 +1842,8 @@ class IGseekViewModel(application: Application) : AndroidViewModel(application) 
                             webSources = assistantMsg.webSources,
                             createdAtMs = System.currentTimeMillis()
                         )
-                        val savedVariants = if (isProNow) {
+                        val savedVariants =
                             (if (previousVariants.isNotEmpty()) previousVariants + partialVariant else listOf(partialVariant)).takeLast(10)
-                        } else {
-                            emptyList()
-                        }
                         store.upsertMessage(
                             assistantMsg.copy(
                                 isError = false,

@@ -6,7 +6,10 @@ import app.igseek.mobile.data.models.ChatMessageItem
 import app.igseek.mobile.data.models.ChatThread
 import app.igseek.mobile.data.models.EngineFileItem
 import app.igseek.mobile.data.models.EngineProjectItem
+import app.igseek.mobile.data.local.ImageBlobStore
 import app.igseek.mobile.data.models.GeneratedImageItem
+import app.igseek.mobile.data.models.MessageVariant
+import app.igseek.mobile.data.models.WebSourceItem
 import app.igseek.mobile.data.models.LibraryFileItem
 import app.igseek.mobile.data.models.MemoryEntryItem
 import app.igseek.mobile.data.models.ProjectFolder
@@ -187,11 +190,13 @@ class FirestoreSyncClient(private val client: OkHttpClient) {
 
     private fun fetchServerSyncCollection(
         session: AuthSession,
-        collectionId: String
+        collectionId: String,
+        chatId: String? = null
     ): List<Pair<String, JSONObject>> {
         if (apiBaseUrl.isBlank()) return emptyList()
+        val chatParam = if (!chatId.isNullOrBlank()) "&chatId=" + java.net.URLEncoder.encode(chatId, "UTF-8") else ""
         val req = Request.Builder()
-            .url("${syncApiUrl()}?collection=$collectionId")
+            .url("${syncApiUrl()}?collection=$collectionId$chatParam")
             .header("Authorization", "Bearer ${session.idToken}")
             .get()
             .build()
@@ -260,16 +265,25 @@ class FirestoreSyncClient(private val client: OkHttpClient) {
         }.getOrDefault(false)
     }
 
+    /** True when the last user-collection query got an authoritative answer from Firestore. */
+    @Volatile
+    var lastQueryReachedFirestore: Boolean = false
+        private set
+
     private fun runUserCollectionQuery(
         session: AuthSession,
         collectionId: String,
-        limit: Int = 100
+        limit: Int = 100,
+        chatId: String? = null
     ): List<Pair<String, JSONObject>> {
         val results = LinkedHashMap<String, JSONObject>()
+        lastQueryReachedFirestore = false
 
         // Always merge documents from /api/sync backup first
-        for ((id, fields) in fetchServerSyncCollection(session, collectionId)) {
-            results[id] = fields
+        for ((id, fields) in fetchServerSyncCollection(session, collectionId, chatId)) {
+            if (chatId.isNullOrBlank() || (optStr(fields, "chat_id") ?: optStr(fields, "chatId")) == chatId) {
+                results[id] = fields
+            }
         }
 
         if (isQuotaCircuitOpen() || projectId.isBlank()) {
@@ -278,21 +292,47 @@ class FirestoreSyncClient(private val client: OkHttpClient) {
 
         var anySucceeded = false
         for (ownerField in listOf("user_id", "userId")) {
+            val ownerFilter = JSONObject().put(
+                "fieldFilter",
+                JSONObject().apply {
+                    put("field", JSONObject().put("fieldPath", ownerField))
+                    put("op", "EQUAL")
+                    put("value", strVal(session.uid))
+                }
+            )
+            // Scope message queries to one chat: an unordered `limit` over *all* user messages
+            // returned an arbitrary subset, so many chats opened empty / incomplete in the app.
+            val whereClause = if (!chatId.isNullOrBlank()) {
+                val chatField = if (ownerField == "user_id") "chat_id" else "chatId"
+                JSONObject().put(
+                    "compositeFilter",
+                    JSONObject().apply {
+                        put("op", "AND")
+                        put(
+                            "filters",
+                            JSONArray()
+                                .put(ownerFilter)
+                                .put(
+                                    JSONObject().put(
+                                        "fieldFilter",
+                                        JSONObject().apply {
+                                            put("field", JSONObject().put("fieldPath", chatField))
+                                            put("op", "EQUAL")
+                                            put("value", strVal(chatId))
+                                        }
+                                    )
+                                )
+                        )
+                    }
+                )
+            } else {
+                ownerFilter
+            }
             val queryBody = JSONObject().put(
                 "structuredQuery",
                 JSONObject().apply {
                     put("from", JSONArray().put(JSONObject().put("collectionId", collectionId)))
-                    put(
-                        "where",
-                        JSONObject().put(
-                            "fieldFilter",
-                            JSONObject().apply {
-                                put("field", JSONObject().put("fieldPath", ownerField))
-                                put("op", "EQUAL")
-                                put("value", strVal(session.uid))
-                            }
-                        )
-                    )
+                    put("where", whereClause)
                     put("limit", limit)
                 }
             )
@@ -313,6 +353,7 @@ class FirestoreSyncClient(private val client: OkHttpClient) {
                         return@use
                     }
                     anySucceeded = true
+                    lastQueryReachedFirestore = true
                     val arr = JSONArray(raw)
                     for (i in 0 until arr.length()) {
                         val row = arr.optJSONObject(i) ?: continue
@@ -347,8 +388,21 @@ class FirestoreSyncClient(private val client: OkHttpClient) {
         }
         val safeId = sanitizeDocId(docId)
         val body = JSONObject().put("fields", fields)
+        // Without an updateMask a Firestore REST PATCH *replaces* the whole document, wiping every
+        // field the app does not know about (web variants/swipes, artifacts, web images, ...).
+        val mask = buildString {
+            val keys = fields.keys()
+            var first = true
+            while (keys.hasNext()) {
+                val key = keys.next()
+                append(if (first) "?" else "&")
+                first = false
+                append("updateMask.fieldPaths=")
+                append(java.net.URLEncoder.encode(key, "UTF-8"))
+            }
+        }
         val req = Request.Builder()
-            .url("${docsBaseUrl()}/$collectionId/$safeId")
+            .url("${docsBaseUrl()}/$collectionId/$safeId$mask")
             .header("Authorization", "Bearer ${session.idToken}")
             .patch(body.toString().toRequestBody(jsonMedia))
             .build()
@@ -656,7 +710,7 @@ class FirestoreSyncClient(private val client: OkHttpClient) {
 
     suspend fun fetchProjects(session: AuthSession): List<ProjectFolder> = withContext(Dispatchers.IO) {
         if (!canSync(session)) return@withContext emptyList()
-        runUserCollectionQuery(session, "projects", 80).mapNotNull { (id, f) ->
+        runUserCollectionQuery(session, "projects", 300).mapNotNull { (id, f) ->
             val name = optStr(f, "name")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
             val updated = optStr(f, "updated_at") ?: optStr(f, "updatedAt")
             ProjectFolder(id = id, name = name, updatedAtMs = parseIsoToMs(updated))
@@ -687,7 +741,7 @@ class FirestoreSyncClient(private val client: OkHttpClient) {
 
     suspend fun fetchChats(session: AuthSession): List<ChatThread> = withContext(Dispatchers.IO) {
         if (!canSync(session)) return@withContext emptyList()
-        runUserCollectionQuery(session, "chats", 120).map { (id, f) ->
+        runUserCollectionQuery(session, "chats", 1000).map { (id, f) ->
             val title = optStr(f, "title")?.takeIf { it.isNotBlank() } ?: "Новый чат"
             val updated = optStr(f, "updated_at") ?: optStr(f, "updatedAt") ?: optStr(f, "created_at")
             val saved = optBool(f, "is_saved") || optBool(f, "isSaved")
@@ -734,32 +788,116 @@ class FirestoreSyncClient(private val client: OkHttpClient) {
         deleteDocument(session, "chats", chatId)
     }
 
+    private fun parseRemoteMessage(id: String, f: JSONObject): ChatMessageItem? {
+        val msgChatId = optStr(f, "chat_id") ?: optStr(f, "chatId") ?: return null
+        val role = optStr(f, "role") ?: "assistant"
+        val content = optStr(f, "content") ?: ""
+        val reasoning = optStr(f, "reasoning") ?: ""
+        val createdAt = optStr(f, "created_at") ?: optStr(f, "createdAt")
+        val pos = optLong(f, "position", 0L)
+        val imgs = parseFirestoreImages(f.optJSONObject("images"))
+        val variants = parseFirestoreVariants(f.optJSONObject("variants"))
+        val activeIdx = when {
+            f.has("active_variant_index") -> optLong(f, "active_variant_index", -1L)
+            f.has("activeVariantIndex") -> optLong(f, "activeVariantIndex", -1L)
+            else -> -1L
+        }.toInt()
+        return ChatMessageItem(
+            id = id,
+            chatId = msgChatId,
+            role = role,
+            content = content,
+            reasoning = reasoning,
+            images = imgs,
+            createdAtMs = parseIsoToMs(createdAt, pos),
+            variants = variants,
+            activeVariantIndex = if (activeIdx >= 0) activeIdx else (variants.size - 1).coerceAtLeast(0)
+        )
+    }
+
     suspend fun fetchAllUserMessages(session: AuthSession, limit: Int = 300): Map<String, List<ChatMessageItem>> = withContext(Dispatchers.IO) {
         if (!canSync(session)) return@withContext emptyMap()
         val all = runUserCollectionQuery(session, "chat_messages", limit)
-        all.mapNotNull { (id, f) ->
-            val msgChatId = optStr(f, "chat_id") ?: optStr(f, "chatId") ?: return@mapNotNull null
-            val role = optStr(f, "role") ?: "assistant"
-            val content = optStr(f, "content") ?: ""
-            val reasoning = optStr(f, "reasoning") ?: ""
-            val createdAt = optStr(f, "created_at") ?: optStr(f, "createdAt")
-            val pos = optLong(f, "position", 0L)
-            val imgs = parseFirestoreImages(f.optJSONObject("images"))
-            ChatMessageItem(
-                id = id,
-                chatId = msgChatId,
-                role = role,
-                content = content,
-                reasoning = reasoning,
-                images = imgs,
-                createdAtMs = parseIsoToMs(createdAt, pos)
-            )
-        }.sortedBy { it.createdAtMs }.groupBy { it.chatId }
+        all.mapNotNull { (id, f) -> parseRemoteMessage(id, f) }
+            .sortedBy { it.createdAtMs }
+            .groupBy { it.chatId }
     }
 
-    suspend fun fetchMessagesForChat(session: AuthSession, chatId: String): List<ChatMessageItem> = withContext(Dispatchers.IO) {
-        if (!canSync(session)) return@withContext emptyList()
-        fetchAllUserMessages(session, 350)[chatId].orEmpty()
+    /**
+     * Returns all messages of one chat, or null if neither Firestore nor the backup could be read
+     * (so callers can tell "chat is empty" apart from "network failed").
+     */
+    suspend fun fetchMessagesForChatOrNull(session: AuthSession, chatId: String): List<ChatMessageItem>? = withContext(Dispatchers.IO) {
+        if (!canSync(session)) return@withContext null
+        val rows = runUserCollectionQuery(session, "chat_messages", 1000, chatId)
+        rows.mapNotNull { (id, f) -> parseRemoteMessage(id, f) }
+            .filter { it.chatId == chatId }
+            .sortedBy { it.createdAtMs }
+    }
+
+    /** Like [fetchMessagesForChatOrNull] but also reports whether Firestore (not only the backup) answered. */
+    suspend fun fetchMessagesForChatWithAuthority(session: AuthSession, chatId: String): Pair<List<ChatMessageItem>, Boolean>? =
+        withContext(Dispatchers.IO) {
+            if (!canSync(session)) return@withContext null
+            val rows = runUserCollectionQuery(session, "chat_messages", 1000, chatId)
+            val authoritative = lastQueryReachedFirestore
+            val msgs = rows.mapNotNull { (id, f) -> parseRemoteMessage(id, f) }
+                .filter { it.chatId == chatId }
+                .sortedBy { it.createdAtMs }
+            msgs to authoritative
+        }
+
+    suspend fun fetchMessagesForChat(session: AuthSession, chatId: String): List<ChatMessageItem> =
+        fetchMessagesForChatOrNull(session, chatId).orEmpty()
+
+    private fun parseFirestoreVariants(field: JSONObject?): List<MessageVariant> {
+        val values = field?.optJSONObject("arrayValue")?.optJSONArray("values") ?: return emptyList()
+        val out = mutableListOf<MessageVariant>()
+        for (i in 0 until values.length()) {
+            val mapFields = values.optJSONObject(i)?.optJSONObject("mapValue")?.optJSONObject("fields") ?: continue
+            val createdAtMs = when {
+                mapFields.has("createdAt") -> optLong(mapFields, "createdAt", 0L).takeIf { it > 0L }
+                    ?: optStr(mapFields, "createdAt")?.let { parseIsoToMs(it, 0L) }
+                    ?: 0L
+                mapFields.has("createdAtMs") -> optLong(mapFields, "createdAtMs", 0L)
+                else -> 0L
+            }
+            val sources = mutableListOf<WebSourceItem>()
+            val srcValues = mapFields.optJSONObject("webSources")?.optJSONObject("arrayValue")?.optJSONArray("values")
+            if (srcValues != null) {
+                for (j in 0 until srcValues.length()) {
+                    val sf = srcValues.optJSONObject(j)?.optJSONObject("mapValue")?.optJSONObject("fields") ?: continue
+                    sources.add(
+                        WebSourceItem(
+                            optStr(sf, "title") ?: "",
+                            optStr(sf, "url") ?: "",
+                            optStr(sf, "snippet") ?: ""
+                        )
+                    )
+                }
+            }
+            out.add(
+                MessageVariant(
+                    content = optStr(mapFields, "content") ?: "",
+                    reasoning = optStr(mapFields, "reasoning") ?: "",
+                    images = parseFirestoreImages(mapFields.optJSONObject("images")),
+                    webSources = sources,
+                    createdAtMs = if (createdAtMs > 0L) createdAtMs else System.currentTimeMillis()
+                )
+            )
+        }
+        return out
+    }
+
+    private fun imageForSync(img: GeneratedImageItem, maxChars: Int): String? {
+        val url = img.dataUrl
+        if (url.isBlank()) return null
+        if (url.startsWith("http://") || url.startsWith("https://")) return url
+        if (!url.startsWith("data:")) return null
+        if (url.length <= maxChars) return url
+        // Compress instead of silently dropping the photo (it then never reached the web/other devices).
+        val compressed = ImageBlobStore.compressDataUrl(url, 1280, maxChars)
+        return compressed.takeIf { it.length <= maxChars }
     }
 
     private fun parseFirestoreImages(field: JSONObject?): List<GeneratedImageItem> {
@@ -788,28 +926,96 @@ class FirestoreSyncClient(private val client: OkHttpClient) {
             if (msg.reasoning.isNotBlank()) {
                 put("reasoning", strVal(msg.reasoning.take(400_000)))
             }
-            if (msg.images.isNotEmpty()) {
+            var totalImgChars = 0
+            fun imagesArray(images: List<GeneratedImageItem>, budget: Int): JSONArray {
                 val imgValues = JSONArray()
-                var totalImgChars = 0
-                for (img in msg.images.take(6)) {
-                    if (img.dataUrl.length > 220_000 || totalImgChars + img.dataUrl.length > 550_000) continue
-                    totalImgChars += img.dataUrl.length
+                for (img in images.take(6)) {
+                    val syncUrl = imageForSync(img, 200_000) ?: continue
+                    if (totalImgChars + syncUrl.length > budget) continue
+                    totalImgChars += syncUrl.length
                     val mapFields = JSONObject().apply {
                         put("id", strVal(img.id.take(120)))
                         put("title", strVal(img.title.take(200)))
-                        put("dataUrl", strVal(img.dataUrl))
+                        put("dataUrl", strVal(syncUrl))
                     }
                     imgValues.put(JSONObject().put("mapValue", JSONObject().put("fields", mapFields)))
                 }
-                if (imgValues.length() > 0) {
-                    put("images", JSONObject().put("arrayValue", JSONObject().put("values", imgValues)))
+                return imgValues
+            }
+            val mainImgValues = if (msg.images.isNotEmpty()) imagesArray(msg.images, 550_000) else JSONArray()
+            if (mainImgValues.length() > 0) {
+                put("images", JSONObject().put("arrayValue", JSONObject().put("values", mainImgValues)))
+            }
+            // Swipes (reply versions) were never uploaded from Android, so they vanished on the web and
+            // were lost after the next sync. Upload them (heavy images only for the newest variant).
+            if (msg.role != "user" && msg.variants.isNotEmpty()) {
+                val variants = msg.variants.takeLast(10)
+                val variantValues = JSONArray()
+                var textBudget = 600_000
+                variants.forEachIndexed { idx, v ->
+                    val isLast = idx == variants.lastIndex
+                    val vContent = v.content.take(textBudget.coerceAtLeast(0))
+                    textBudget -= vContent.length
+                    val vFields = JSONObject().apply {
+                        put("content", strVal(vContent))
+                        if (v.reasoning.isNotBlank()) put("reasoning", strVal(v.reasoning.take(20_000)))
+                        put("createdAt", intVal(v.createdAtMs))
+                        val sameAsMain = v.images.map { it.id } == msg.images.map { it.id }
+                        val finalImgs = when {
+                            !isLast || v.images.isEmpty() -> JSONArray()
+                            sameAsMain && totalImgChars <= 260_000 -> JSONArray(mainImgValues.toString())
+                            sameAsMain -> JSONArray()
+                            else -> imagesArray(v.images, 750_000)
+                        }
+                        if (finalImgs.length() > 0) {
+                            put("images", JSONObject().put("arrayValue", JSONObject().put("values", finalImgs)))
+                        }
+                        if (v.webSources.isNotEmpty()) {
+                            val srcValues = JSONArray()
+                            v.webSources.take(12).forEach { src ->
+                                srcValues.put(
+                                    JSONObject().put(
+                                        "mapValue",
+                                        JSONObject().put(
+                                            "fields",
+                                            JSONObject().apply {
+                                                put("title", strVal(src.title.take(300)))
+                                                put("url", strVal(src.url.take(1000)))
+                                                put("snippet", strVal(src.snippet.take(600)))
+                                            }
+                                        )
+                                    )
+                                )
+                            }
+                            put("webSources", JSONObject().put("arrayValue", JSONObject().put("values", srcValues)))
+                        }
+                    }
+                    variantValues.put(JSONObject().put("mapValue", JSONObject().put("fields", vFields)))
                 }
+                put("variants", JSONObject().put("arrayValue", JSONObject().put("values", variantValues)))
+                put("active_variant_index", intVal(msg.activeVariantIndex.coerceIn(0, variants.lastIndex).toLong()))
             }
             put("position", intVal(position.toLong()))
             put("created_at", strVal(iso))
             put("createdAt", strVal(iso))
             put("updated_at", strVal(iso))
             put("updatedAt", strVal(iso))
+        }
+        // Firestore documents are limited to 1 MiB: degrade gracefully instead of failing the write.
+        if (fields.toString().length > 980_000) {
+            val variantValues = fields.optJSONObject("variants")?.optJSONObject("arrayValue")?.optJSONArray("values")
+            if (variantValues != null) {
+                for (i in 0 until variantValues.length()) {
+                    variantValues.optJSONObject(i)?.optJSONObject("mapValue")?.optJSONObject("fields")?.remove("images")
+                }
+            }
+        }
+        if (fields.toString().length > 980_000) {
+            fields.remove("variants")
+            fields.remove("active_variant_index")
+        }
+        if (fields.toString().length > 980_000) {
+            fields.remove("images")
         }
         patchDocument(session, "chat_messages", msg.id, fields)
     }

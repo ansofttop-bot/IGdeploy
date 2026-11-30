@@ -72,6 +72,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -116,7 +117,9 @@ import app.igseek.mobile.ui.state.IGseekUiState
 import app.igseek.mobile.ui.state.IGseekViewModel
 import app.igseek.mobile.ui.state.PendingImageState
 import app.igseek.mobile.ui.theme.LocalIGseekPalette
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.time.Instant
@@ -1070,7 +1073,12 @@ private fun ChatMessageRow(
             }
 
             msg.images.forEach { img ->
-                val bmp = remember(img.dataUrl) { decodeDataUrlBitmap(img.dataUrl) }
+                // Decode off the main thread with downsampling: full-size base64 photos decoded during
+                // composition froze / crashed the app (OOM) right after a photo was generated.
+                val bmpState = produceState<android.graphics.Bitmap?>(initialValue = null, img.id, img.dataUrl) {
+                    value = withContext(Dispatchers.IO) { decodeDataUrlBitmap(img.dataUrl) }
+                }
+                val bmp = bmpState.value
                 if (bmp != null) {
                     var imageVisible by remember(img.id) { mutableStateOf(false) }
                     LaunchedEffect(img.id) { imageVisible = true }
@@ -1987,14 +1995,8 @@ private fun PhotoGeneratingCanvasCard(
     }
 }
 
-private fun decodeDataUrlBitmap(dataUrl: String): android.graphics.Bitmap? {
-    return runCatching {
-        val b64 = dataUrl.substringAfter("base64,", "")
-        if (b64.isBlank()) return null
-        val bytes = Base64.decode(b64, Base64.DEFAULT)
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-    }.getOrNull()
-}
+private fun decodeDataUrlBitmap(dataUrl: String): android.graphics.Bitmap? =
+    app.igseek.mobile.data.local.ImageBlobStore.decodeBitmap(dataUrl, 1280)
 
 private fun formatWorkspaceDateTime(iso: String, isEn: Boolean): String {
     if (iso.isBlank()) return ""

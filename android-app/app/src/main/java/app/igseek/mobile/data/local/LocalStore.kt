@@ -35,6 +35,10 @@ class LocalStore(context: Context) : SQLiteOpenHelper(context, "igseek_mobile.db
 
     private val prefs: SharedPreferences = createSecurePrefs(context)
 
+    init {
+        ImageBlobStore.init(context)
+    }
+
     private fun createSecurePrefs(context: Context): SharedPreferences {
         return runCatching {
             val masterKey = MasterKey.Builder(context)
@@ -428,7 +432,7 @@ class LocalStore(context: Context) : SQLiteOpenHelper(context, "igseek_mobile.db
                 put(JSONObject().apply {
                     put("id", img.id)
                     put("title", img.title)
-                    put("dataUrl", img.dataUrl)
+                    put("dataUrl", ImageBlobStore.externalize(img.dataUrl))
                 })
             }
         }.toString()
@@ -492,7 +496,7 @@ class LocalStore(context: Context) : SQLiteOpenHelper(context, "igseek_mobile.db
                             put(JSONObject().apply {
                                 put("id", img.id)
                                 put("title", img.title)
-                                put("dataUrl", img.dataUrl)
+                                put("dataUrl", ImageBlobStore.externalize(img.dataUrl))
                             })
                         }
                     })
@@ -531,30 +535,124 @@ class LocalStore(context: Context) : SQLiteOpenHelper(context, "igseek_mobile.db
         writableDatabase.insertWithOnConflict("messages", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
-    fun listMessages(chatId: String): List<ChatMessageItem> {
-        val out = mutableListOf<ChatMessageItem>()
-        readableDatabase.rawQuery(
-            "SELECT id, chat_id, role, content, reasoning, images_json, sources_json, attachments_json, created_at_ms, is_queued_offline, is_error, is_bookmarked, calendar_events_json, task_events_json, gmail_events_json, variants_json, active_variant_index FROM messages WHERE chat_id = ? ORDER BY created_at_ms ASC",
-            arrayOf(chatId)
-        ).use { c ->
-            while (c.moveToNext()) {
-                out.add(readMessageCursor(c))
+    fun listMessages(chatId: String): List<ChatMessageItem> =
+        queryMessagesSafely("chat_id = ?", arrayOf(chatId), "created_at_ms ASC")
+
+    fun getMessage(messageId: String): ChatMessageItem? =
+        queryMessagesSafely("id = ?", arrayOf(messageId), "created_at_ms ASC").firstOrNull()
+
+    fun listBookmarkedMessages(): List<ChatMessageItem> =
+        queryMessagesSafely("is_bookmarked = 1", null, "created_at_ms DESC")
+
+    private val messageColumns = listOf(
+        "id", "chat_id", "role", "content", "reasoning", "images_json", "sources_json", "attachments_json",
+        "created_at_ms", "is_queued_offline", "is_error", "is_bookmarked", "calendar_events_json",
+        "task_events_json", "gmail_events_json", "variants_json", "active_variant_index"
+    )
+
+    @Volatile
+    private var oversizedRowsRepaired = false
+
+    /**
+     * Reads messages without ever crashing on rows bigger than the 2 MB CursorWindow
+     * (old builds stored multi-MB base64 photos inline). Oversized rows are repaired once by moving
+     * their images to files; if a row is still too big, heavy columns are truncated for display.
+     */
+    private fun queryMessagesSafely(where: String, args: Array<String>?, orderBy: String): List<ChatMessageItem> {
+        repairOversizedMessageRows()
+        val direct = runCatching {
+            val out = mutableListOf<ChatMessageItem>()
+            readableDatabase.rawQuery(
+                "SELECT ${messageColumns.joinToString(", ")} FROM messages WHERE $where ORDER BY $orderBy",
+                args
+            ).use { c ->
+                while (c.moveToNext()) {
+                    out.add(readMessageCursor(c))
+                }
+            }
+            out
+        }
+        direct.getOrNull()?.let { return it }
+        val guardedColumns = messageColumns.joinToString(", ") { col ->
+            when (col) {
+                "content", "reasoning" -> "substr($col, 1, 200000) AS $col"
+                "images_json", "variants_json", "attachments_json", "sources_json",
+                "calendar_events_json", "task_events_json", "gmail_events_json" ->
+                    "CASE WHEN length($col) > 250000 THEN '[]' ELSE $col END AS $col"
+                else -> col
             }
         }
-        return out
+        return runCatching {
+            val out = mutableListOf<ChatMessageItem>()
+            readableDatabase.rawQuery(
+                "SELECT $guardedColumns FROM messages WHERE $where ORDER BY $orderBy",
+                args
+            ).use { c ->
+                while (c.moveToNext()) {
+                    runCatching { readMessageCursor(c) }.getOrNull()?.let { out.add(it) }
+                }
+            }
+            out
+        }.getOrDefault(emptyList())
     }
 
-    fun listBookmarkedMessages(): List<ChatMessageItem> {
-        val out = mutableListOf<ChatMessageItem>()
-        readableDatabase.rawQuery(
-            "SELECT id, chat_id, role, content, reasoning, images_json, sources_json, attachments_json, created_at_ms, is_queued_offline, is_error, is_bookmarked, calendar_events_json, task_events_json, gmail_events_json, variants_json, active_variant_index FROM messages WHERE is_bookmarked = 1 ORDER BY created_at_ms DESC",
-            null
-        ).use { c ->
-            while (c.moveToNext()) {
-                out.add(readMessageCursor(c))
+    private fun repairOversizedMessageRows() {
+        if (oversizedRowsRepaired) return
+        oversizedRowsRepaired = true
+        runCatching {
+            val ids = mutableListOf<String>()
+            readableDatabase.rawQuery(
+                "SELECT id FROM messages WHERE length(images_json) + length(variants_json) > 120000",
+                null
+            ).use { c ->
+                while (c.moveToNext()) ids.add(c.getString(0))
+            }
+            for (id in ids) {
+                runCatching {
+                    val imagesJson = readLongColumn(id, "images_json")
+                    val variantsJson = readLongColumn(id, "variants_json")
+                    val cv = ContentValues().apply {
+                        put("images_json", externalizeImageArray(JSONArray(imagesJson.ifBlank { "[]" })).toString())
+                        val variantsArr = JSONArray(variantsJson.ifBlank { "[]" })
+                        for (i in 0 until variantsArr.length()) {
+                            val v = variantsArr.optJSONObject(i) ?: continue
+                            val vImgs = v.optJSONArray("images") ?: continue
+                            v.put("images", externalizeImageArray(vImgs))
+                        }
+                        put("variants_json", variantsArr.toString())
+                    }
+                    writableDatabase.update("messages", cv, "id = ?", arrayOf(id))
+                }
             }
         }
-        return out
+    }
+
+    private fun externalizeImageArray(arr: JSONArray): JSONArray {
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val url = o.optString("dataUrl")
+            if (url.isNotBlank()) o.put("dataUrl", ImageBlobStore.externalize(url))
+        }
+        return arr
+    }
+
+    /** Reads a TEXT column in 300k-char slices so a single value never has to fit one CursorWindow. */
+    private fun readLongColumn(id: String, column: String): String {
+        val total = readableDatabase.rawQuery(
+            "SELECT length($column) FROM messages WHERE id = ?",
+            arrayOf(id)
+        ).use { c -> if (c.moveToFirst()) c.getLong(0) else 0L }
+        val sb = StringBuilder()
+        val chunk = 300_000L
+        var start = 1L
+        while (start <= total) {
+            readableDatabase.rawQuery(
+                "SELECT substr($column, $start, $chunk) FROM messages WHERE id = ?",
+                arrayOf(id)
+            ).use { c -> if (c.moveToFirst()) sb.append(c.getString(0).orEmpty()) }
+            start += chunk
+        }
+        return sb.toString()
     }
 
     fun deleteMessage(messageId: String) {
@@ -567,7 +665,7 @@ class LocalStore(context: Context) : SQLiteOpenHelper(context, "igseek_mobile.db
             val arr = JSONArray(c.getString(5))
             for (i in 0 until arr.length()) {
                 val o = arr.getJSONObject(i)
-                imgs.add(GeneratedImageItem(o.optString("id"), o.optString("title"), o.optString("dataUrl")))
+                imgs.add(GeneratedImageItem(o.optString("id"), o.optString("title"), ImageBlobStore.resolve(o.optString("dataUrl"))))
             }
         }
         val sources = mutableListOf<WebSourceItem>()
@@ -654,7 +752,7 @@ class LocalStore(context: Context) : SQLiteOpenHelper(context, "igseek_mobile.db
                     if (imgArr != null) {
                         for (j in 0 until imgArr.length()) {
                             val io = imgArr.optJSONObject(j) ?: continue
-                            vImgs.add(GeneratedImageItem(io.optString("id"), io.optString("title"), io.optString("dataUrl")))
+                            vImgs.add(GeneratedImageItem(io.optString("id"), io.optString("title"), ImageBlobStore.resolve(io.optString("dataUrl"))))
                         }
                     }
                     val vSources = mutableListOf<WebSourceItem>()
@@ -846,13 +944,22 @@ class LocalStore(context: Context) : SQLiteOpenHelper(context, "igseek_mobile.db
     }
 
     private fun getCache(key: String): String? {
-        readableDatabase.rawQuery("SELECT v FROM kv_cache WHERE k = ?", arrayOf(key)).use { c ->
-            return if (c.moveToFirst()) c.getString(0) else null
+        return runCatching {
+            readableDatabase.rawQuery("SELECT v FROM kv_cache WHERE k = ?", arrayOf(key)).use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            }
+        }.getOrElse {
+            // Oversized legacy cache row (> CursorWindow): drop it instead of crashing on startup.
+            runCatching { writableDatabase.delete("kv_cache", "k = ?", arrayOf(key)) }
+            null
         }
     }
 
     fun cacheLibraryFiles(items: List<LibraryFileItem>) {
         val arr = JSONArray()
+        // The whole cache is a single SQLite row: keep it far below the 2 MB CursorWindow limit,
+        // otherwise reading it back crashes the app (happened after a few generated photos).
+        var inlineBudget = 1_200_000
         items.take(150).forEach { item ->
             arr.put(JSONObject().apply {
                 put("id", item.id)
@@ -863,8 +970,17 @@ class LocalStore(context: Context) : SQLiteOpenHelper(context, "igseek_mobile.db
                 put("source", item.source)
                 put("chatTitle", item.chatTitle)
                 put("updatedAt", item.updatedAt)
-                if (item.content != null && item.content.length <= 80_000) put("content", item.content)
-                if (item.dataUrl != null && item.dataUrl.length <= 240_000) put("dataUrl", item.dataUrl)
+                if (item.content != null && item.content.length <= 80_000 && item.content.length <= inlineBudget) {
+                    put("content", item.content)
+                    inlineBudget -= item.content.length
+                }
+                if (item.dataUrl != null) {
+                    val stored = ImageBlobStore.externalize(item.dataUrl)
+                    if (stored.length <= 240_000 && stored.length <= inlineBudget) {
+                        put("dataUrl", stored)
+                        inlineBudget -= stored.length
+                    }
+                }
                 if (item.downloadUrl != null) put("downloadUrl", item.downloadUrl)
             })
         }
@@ -887,7 +1003,7 @@ class LocalStore(context: Context) : SQLiteOpenHelper(context, "igseek_mobile.db
                     chatTitle = o.optString("chatTitle", "Library"),
                     updatedAt = o.optString("updatedAt"),
                     content = o.optString("content").takeIf { it.isNotBlank() },
-                    dataUrl = o.optString("dataUrl").takeIf { it.isNotBlank() },
+                    dataUrl = ImageBlobStore.resolve(o.optString("dataUrl")).takeIf { it.isNotBlank() },
                     downloadUrl = o.optString("downloadUrl").takeIf { it.isNotBlank() }
                 )
             }
