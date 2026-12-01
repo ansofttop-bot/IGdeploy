@@ -362,3 +362,251 @@ html.apk-shell select:focus-visible {
     padding: 9px;
   }
 }
+
+
+/* Native screen composition, not just a recolor of the browser layout. */
+html.apk-shell .apk-appbar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, auto) minmax(0, 1fr);
+  align-items: center;
+  column-gap: 6px;
+  min-height: calc(58px + var(--apk-safe-top));
+  padding: calc(6px + var(--apk-safe-top)) 10px 6px;
+}
+
+html.apk-shell .apk-appbar-leading {
+  grid-column: 1;
+  min-width: 0;
+  width: 100%;
+}
+
+html.apk-shell .apk-model-selector {
+  grid-column: 2;
+  justify-self: center;
+  max-width: min(42vw, 196px);
+  min-height: 42px;
+  border-radius: 999px;
+  background: var(--apk-panel-bg);
+  border-color: var(--apk-panel-border);
+  padding-inline: 10px;
+}
+
+html.apk-shell .apk-appbar-actions {
+  grid-column: 3;
+  justify-self: end;
+  min-width: 0;
+  gap: 3px;
+}
+
+html.apk-shell .apk-appbar-actions > button {
+  min-width: 36px;
+  width: 36px;
+  height: 40px;
+  min-height: 40px;
+  border-radius: 13px;
+  padding-inline: 0;
+}
+
+html.apk-shell .apk-appbar-section-title {
+  padding-left: 4px;
+  font-size: 15px;
+  letter-spacing: -0.015em;
+}
+
+html.apk-shell .apk-model-selector .apk-model-mark {
+  display: inline-block;
+}
+
+html.apk-shell .apk-drawer-new-chat {
+  min-height: 48px;
+  border-radius: 14px;
+  margin-bottom: 6px;
+}
+
+/* Compose-style tool launcher. The web layout keeps every tool inline. */
+html.apk-shell .apk-tools-details {
+  position: static;
+  flex: 0 0 auto;
+  display: block;
+  list-style: none;
+}
+
+html.apk-shell .apk-tools-details > summary {
+  display: flex;
+  width: 40px;
+  height: 40px;
+  min-height: 40px;
+  align-items: center;
+  justify-content: center;
+  list-style: none;
+  border-radius: 50%;
+  border: 1px solid var(--apk-panel-border);
+  background: var(--apk-panel-bg);
+  color: var(--foreground);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html.apk-shell .apk-tools-details > summary::-webkit-details-marker {
+  display: none;
+}
+
+html.apk-shell .apk-tools-details[open] > summary {
+  color: var(--brand);
+  border-color: var(--brand-border);
+  background: var(--brand-soft);
+}
+
+html.apk-shell .apk-tools-menu-content {
+  display: none;
+  position: fixed;
+  z-index: 90;
+  left: 14px;
+  bottom: calc(var(--apk-safe-bottom) + 94px);
+  width: min(276px, calc(100vw - 28px));
+  max-height: min(58vh, 430px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  padding: 9px;
+  border: 1px solid var(--apk-panel-border);
+  border-radius: 20px;
+  background: var(--apk-panel-bg);
+  box-shadow: 0 18px 42px -20px rgba(0, 0, 0, 0.65);
+}
+
+html.apk-shell .apk-tools-details[open] > .apk-tools-menu-content {
+  display: grid;
+}
+
+html.apk-shell .apk-tools-menu-content > button {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  min-height: 62px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: 1px solid transparent;
+  border-radius: 13px;
+  padding: 8px 5px;
+  color: var(--foreground);
+  background: transparent;
+  touch-action: manipulation;
+}
+
+html.apk-shell .apk-tools-menu-content > button::after {
+  content: attr(aria-label);
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--muted-foreground);
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1.2;
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+html.apk-shell .apk-tools-menu-content > button > span {
+  display: none;
+}
+
+html.apk-shell .apk-tools-menu-content > button:active,
+html.apk-shell .apk-tools-menu-content > button[aria-pressed="true"] {
+  border-color: var(--brand-border);
+  background: var(--brand-soft);
+  color: var(--brand);
+}
+
+html.apk-shell .apk-chat-welcome {
+  max-width: 560px;
+  padding-top: 6px;
+  padding-bottom: 16px;
+}
+
+html.apk-shell .apk-chat-welcome-title {
+  line-height: 1.2;
+  letter-spacing: -0.035em;
+  text-wrap: balance;
+}
+
+html.apk-shell .apk-native-suggestions {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  max-width: 520px;
+  gap: 10px;
+}
+
+html.apk-shell .apk-native-prompt {
+  min-height: 76px;
+  padding: 11px 12px;
+  border-radius: 18px;
+  align-items: center;
+}
+
+html.apk-shell .apk-native-prompt > span:first-child {
+  width: 34px;
+  height: 34px;
+  border-radius: 11px;
+}
+
+html.apk-shell .apk-native-prompt > span:last-child {
+  min-width: 0;
+}
+
+html.apk-shell .apk-native-prompt > span:last-child > span:first-child {
+  font-size: 12px;
+}
+
+html.apk-shell .apk-native-prompt > span:last-child > span:last-child {
+  font-size: 10.5px;
+}
+
+html.apk-shell .apk-chat-welcome .igseek-chat-composer {
+  margin-top: 2px;
+}
+
+html.apk-shell .apk-chat-welcome .apk-tools-details > summary {
+  width: 38px;
+  height: 38px;
+}
+
+@media (max-width: 360px) {
+  html.apk-shell .apk-appbar {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr);
+    column-gap: 3px;
+    padding-inline: 6px;
+  }
+
+  html.apk-shell .apk-model-selector {
+    max-width: 38vw;
+    gap: 4px;
+    padding-inline: 7px;
+  }
+
+  html.apk-shell .apk-appbar-actions {
+    gap: 1px;
+  }
+
+  html.apk-shell .apk-appbar-actions > button {
+    width: 34px;
+    min-width: 34px;
+  }
+
+  html.apk-shell .apk-native-suggestions {
+    gap: 7px;
+  }
+
+  html.apk-shell .apk-native-prompt {
+    min-height: 72px;
+    padding: 8px;
+  }
+}
+
+/* Browser rendering of the shared toolbar remains the original inline row. */
+html.web-shell .apk-tools-details--web {
+  display: contents;
+}
