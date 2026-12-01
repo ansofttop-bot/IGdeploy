@@ -5253,7 +5253,7 @@ function ChatView({
         initial={{ opacity: 0, y: 12 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.6, ease: [0.22, 1, 0.36, 1] }}
-        className={`relative z-10 flex flex-col items-center text-center w-full max-w-2xl mx-auto px-4 ${nativeLayout ? "apk-chat-welcome" : ""}`}
+        className={`relative z-10 flex flex-col items-center text-center w-full max-w-2xl mx-auto px-4 ${nativeLayout ? "apk-chat-welcome flex-1 min-h-full" : ""}`}
       >
         <div className="relative mb-5 flex items-center justify-center dark:drop-shadow-[0_0_28px_var(--brand-glow-shadow)]">
           <span
@@ -5508,17 +5508,17 @@ function ChatView({
               key={idx + chip.label}
               type="button"
               onClick={() => submit(t(chip.prompt))}
-              className="apk-native-prompt w-full min-w-0 min-h-[46px] rounded-2xl border border-zinc-200/80 dark:border-white/[0.08] bg-white/90 hover:bg-zinc-50 dark:bg-[#151518] dark:hover:bg-[#1b1b20] px-3.5 py-2.5 flex items-center gap-2.5 transition-colors active:scale-[0.99] group cursor-pointer text-left"
+              className="apk-native-prompt w-full min-w-0 min-h-[104px] rounded-2xl border border-zinc-200/80 dark:border-white/[0.08] bg-white/90 hover:bg-zinc-50 dark:bg-[#151518] dark:hover:bg-[#1b1b20] px-3.5 py-3 flex flex-col items-start gap-2.5 transition-colors active:scale-[0.99] group cursor-pointer text-left"
             >
-              <span className={`flex h-7 w-7 items-center justify-center rounded-xl shrink-0 ${chip.color}`}>
+              <span className={`flex h-8 w-8 items-center justify-center rounded-xl shrink-0 ${chip.color}`}>
                 <chip.icon className="h-3.5 w-3.5" />
               </span>
               <span className="min-w-0 flex-1 text-left">
-                <span className="block truncate text-[13px] font-semibold text-zinc-800 dark:text-zinc-200">
+                <span className="block line-clamp-2 text-[13px] leading-snug font-semibold text-zinc-800 dark:text-zinc-200">
                   {t(chip.label)}
                 </span>
                 {chip.hint && (
-                  <span className="mt-0.5 block truncate text-[11px] leading-tight text-zinc-500 dark:text-zinc-400">
+                  <span className="mt-1 block line-clamp-2 text-[11px] leading-[1.4] text-zinc-500 dark:text-zinc-400">
                     {t(chip.hint)}
                   </span>
                 )}
