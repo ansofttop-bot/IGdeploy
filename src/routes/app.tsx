@@ -11015,7 +11015,14 @@ Engine Studio automatically parses these blocks and writes files directly into t
 
       {!hasStarted ? (
         <div className="space-y-6 max-w-4xl mx-auto px-2 pt-4 pb-8 max-h-[calc(100vh-100px)] md:max-h-[calc(100vh-110px)] overflow-y-auto">
-          <div className="flex flex-col items-center text-center max-w-xl mx-auto space-y-2">
+          <header className="hidden apk-engine-native-heading">
+            <div>
+              <h1>{isEn ? "IGseek Engine" : "IGseek Engine"}</h1>
+              <p>{isEn ? "Mobile web app & code studio" : "Мобильная веб-студия и код"}</p>
+            </div>
+            <div className="apk-engine-native-project">{renderProjectSelector()}</div>
+          </header>
+          <div className="apk-engine-legacy-intro flex flex-col items-center text-center max-w-xl mx-auto space-y-2">
             <span className="inline-flex items-center gap-1.5 rounded-full border border-black/10 dark:border-white/10 bg-zinc-100 dark:bg-white/5 px-3.5 py-1 text-[11px] font-semibold uppercase tracking-[0.16em] text-zinc-800 dark:text-zinc-200">
               <Sparkles className="h-3.5 w-3.5 text-black dark:text-[var(--brand)]" />
               IGseek Engine Studio
@@ -11758,6 +11765,13 @@ function WaveView({ onGoToChat, onOpenLibrary, nativeLayout = false, isVoiceReco
 
     return (
       <div className="apk-wave-view">
+        <header className="apk-wave-page-header">
+          <div>
+            <h1>IGseek Wave</h1>
+            <p>{isEn ? "Voice Studio · Live calls coming soon" : "Голосовая студия · Скоро живые звонки"}</p>
+          </div>
+          <span className="apk-wave-page-status">{isEn ? "SOON" : "СКОРО"}</span>
+        </header>
         <section className="apk-wave-studio">
           <h2>{isEn ? "Live voice studio" : "Живой голос с IGseek"}</h2>
           <p>{isEn
