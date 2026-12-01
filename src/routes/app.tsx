@@ -1793,6 +1793,21 @@ function Index() {
     },
   });
 
+  const waveDictationDraftRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (tab !== "wave") {
+      waveDictationDraftRef.current = null;
+      return;
+    }
+    const originalDraft = waveDictationDraftRef.current;
+    if (originalDraft === null || chatVoice.isRecording || chatVoice.isTranscribing) return;
+    waveDictationDraftRef.current = null;
+    if (input.trim() && input.trim() !== originalDraft.trim()) {
+      setTab("chat");
+      toast.success(lang === "ru" ? "Голосовой запрос добавлен в чат" : "Voice message added to Chat");
+    }
+  }, [tab, chatVoice.isRecording, chatVoice.isTranscribing, input, lang]);
+
   type ChatAttachmentItem = {
     id: string;
     kind: "image" | "file";
@@ -3809,6 +3824,17 @@ function Index() {
                     {activeChatTitle || t("New chat")}
                   </div>
                 </div>
+              ) : apkRuntime && tab !== "chat" ? (
+                <div className="apk-appbar-section-title min-w-0 flex-1">
+                  <div className="truncate text-[15px] font-semibold text-zinc-900 dark:text-zinc-100">
+                    {tab === "wave" ? "IGseek Wave" : t(tab === "library" ? "Library" : tab === "saved" ? "Saved" : tab === "engine" ? "Engine" : tab === "docs" ? "Docs" : "Flow")}
+                  </div>
+                  {tab === "wave" && (
+                    <div className="mt-0.5 truncate text-[10px] text-zinc-500 dark:text-zinc-400">
+                      {lang === "ru" ? "Голосовая студия · Голосовые звонки скоро" : "Voice Studio · Live calls coming soon"}
+                    </div>
+                  )}
+                </div>
               ) : null}
             </div>
 
@@ -4344,7 +4370,7 @@ function Index() {
                   />
                 </TabWrap>
               )}
-              {tab === "wave" && <TabWrap key="wave"><WaveView onGoToChat={() => setTab("chat")} onOpenLibrary={() => setTab("library")} nativeLayout={apkRuntime} isVoiceRecording={chatVoice.isRecording} isVoiceTranscribing={chatVoice.isTranscribing} onToggleVoice={() => chatVoice.toggle()} /></TabWrap>}
+              {tab === "wave" && <TabWrap key="wave"><WaveView onGoToChat={() => setTab("chat")} onOpenLibrary={() => setTab("library")} nativeLayout={apkRuntime} isVoiceRecording={chatVoice.isRecording} isVoiceTranscribing={chatVoice.isTranscribing} onToggleVoice={() => { if (!chatVoice.isRecording && !chatVoice.isTranscribing) waveDictationDraftRef.current = input; chatVoice.toggle(); }} /></TabWrap>}
               {tab === "docs" && <TabWrap key="docs"><DocsView onOpenLibrary={() => setTab("library")} /></TabWrap>}
             </AnimatePresence>
           </div>
@@ -11688,39 +11714,39 @@ function WaveView({ onGoToChat, onOpenLibrary, nativeLayout = false, isVoiceReco
       : [
           { icon: Mic, title: "Голос без печати", desc: "Общайтесь свободно, не набирая текст руками." },
           { icon: Volume2, title: "Живые ответы ИИ", desc: "Озвучка ответов в реальном времени на ходу." },
-          { icon: Radio, title: "Диалог как звонок", desc: "Двусторонняя голосовая сессия с минимальной задержкой." },
+          { icon: Radio, title: "Диалог как звонок", desc: "Двусторонняя сессия с минимальной задержкой." },
           { icon: AudioLines, title: "Естественный ритм", desc: "Перебивайте и уточняйте мысли на лету." },
         ];
+
+    const waveBarHeights = [14, 18, 23, 29, 35, 42, 48, 54, 49, 44, 58, 50, 44, 37, 31, 26, 21, 18, 15, 12, 10];
+
     return (
       <div className="apk-wave-view">
-        <div className="apk-wave-intro">
-          <div className="apk-wave-mark"><AudioLines className="h-6 w-6" /></div>
-          <span className="apk-wave-status">{isEn ? "VOICE STUDIO · IN PROGRESS" : "ГОЛОСОВАЯ СТУДИЯ · В РАЗРАБОТКЕ"}</span>
-          <h1>IGseek Wave</h1>
-          <p>{isEn
-            ? "A dedicated space for voice-first conversations. Live AI calls are in development."
-            : "Отдельное пространство для общения голосом. Полноценные голосовые звонки с ИИ ещё разрабатываются."}</p>
-        </div>
-
         <section className="apk-wave-studio">
           <h2>{isEn ? "Live voice studio" : "Живой голос с IGseek"}</h2>
           <p>{isEn
-            ? "Live voice calls are coming soon. You can already dictate a prompt into Chat with one tap."
-            : "Голосовые звонки появятся в будущих обновлениях. Уже сейчас можно надиктовать запрос в чат одним касанием."}</p>
-          <div className={`apk-wave-equalizer ${isVoiceRecording ? "is-listening" : ""}`} aria-hidden="true">
-            {Array.from({ length: 21 }, (_, index) => (
-              <span key={index} style={{ "--bar-index": index } as React.CSSProperties} />
+            ? "Full real-time AI calls are arriving soon. Right now you can tap the microphone below for instant voice-to-chat."
+            : "Полноценные голосовые звонки с ИИ появятся в ближайших обновлениях. Уже сейчас можно надиктовать запрос в одно касание."}</p>
+
+          <div className={`apk-wave-equalizer ${isVoiceRecording ? "is-listening" : ""} ${isVoiceTranscribing ? "is-processing" : ""}`} aria-hidden="true">
+            {waveBarHeights.map((height, index) => (
+              <span key={index} style={{ "--bar-index": index, "--bar-height": `${height}px` } as React.CSSProperties} />
             ))}
           </div>
+
           <button
             type="button"
-            className={`apk-wave-mic ${isVoiceRecording ? "is-recording" : ""}`}
+            className={`apk-wave-mic ${isVoiceRecording ? "is-recording" : ""} ${isVoiceTranscribing ? "is-processing" : ""}`}
             onClick={() => onToggleVoice?.()}
             disabled={isVoiceTranscribing}
             aria-pressed={isVoiceRecording}
-            aria-label={isVoiceRecording ? (isEn ? "Stop dictation" : "Остановить диктовку") : (isEn ? "Start dictation" : "Начать диктовку")}
+            aria-label={isVoiceRecording ? (isEn ? "Stop dictation" : "Остановить диктовку") : (isEn ? "Speak now" : "Говорить")}
           >
-            {isVoiceTranscribing ? <Loader2 className="h-6 w-6 animate-spin" /> : isVoiceRecording ? <MicOff className="h-6 w-6" /> : <Mic className="h-6 w-6" />}
+            {isVoiceTranscribing
+              ? <Loader2 className="h-6 w-6 animate-spin" />
+              : isVoiceRecording
+                ? <MicOff className="h-6 w-6" />
+                : <Mic className="h-6 w-6" />}
           </button>
           <span className="apk-wave-mic-hint">
             {isVoiceTranscribing
