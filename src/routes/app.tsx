@@ -3727,7 +3727,7 @@ function Index() {
               >
                 <Menu className="h-4 w-4" />
               </button>
-              {tab === "chat" && messages.length > 0 ? (
+              {!apkRuntime && tab === "chat" && messages.length > 0 ? (
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-[14px] font-medium tracking-[-0.01em] text-zinc-900 dark:text-zinc-100">
                     {activeChatTitle || t("New chat")}
@@ -5168,7 +5168,7 @@ function ChatView({
         initial={{ opacity: 0, y: 12 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.6, ease: [0.22, 1, 0.36, 1] }}
-        className="relative z-10 flex flex-col items-center text-center w-full max-w-2xl mx-auto px-4"
+        className={`relative z-10 flex flex-col items-center text-center w-full max-w-2xl mx-auto px-4 ${nativeLayout ? "apk-chat-welcome" : ""}`}
       >
         <div className="relative mb-5 flex items-center justify-center dark:drop-shadow-[0_0_28px_var(--brand-glow-shadow)]">
           <span
