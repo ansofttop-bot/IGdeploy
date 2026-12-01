@@ -264,8 +264,8 @@ const navPrimary: { id: TabId; icon: typeof MessageSquare; label: string; soon?:
   { id: "chat", icon: MessageSquare, label: "Chat" },
   { id: "flow", icon: Workflow, label: "Flow" },
   { id: "library", icon: Library, label: "Library" },
-  { id: "saved", icon: Bookmark, label: "Saved" },
   { id: "engine", icon: Code2, label: "Engine" },
+  { id: "saved", icon: Bookmark, label: "Saved" },
   { id: "wave", icon: AudioLines, label: "Wave", soon: true },
   { id: "docs", icon: FileCode, label: "Docs" },
 ];
@@ -3441,6 +3441,16 @@ function Index() {
 
         <div className="flex-1 min-h-0 w-[280px] md:w-[260px] overflow-y-auto overscroll-contain px-3 py-3">
           <div className="flex flex-col gap-1.5 w-full">
+            {apkRuntime && (
+              <button
+                type="button"
+                onClick={() => { newChat(); setTab("chat"); setMobileNavOpen(false); }}
+                className="apk-drawer-new-chat flex w-full items-center justify-center gap-2 rounded-xl border border-[var(--brand-border)] bg-[var(--brand-soft)] px-3.5 py-3 text-[13px] font-semibold text-foreground transition-colors hover:bg-[var(--brand-soft)]/80 active:scale-[0.99]"
+              >
+                <SquarePen className="h-4 w-4 text-[var(--brand)]" />
+                {t("New chat")}
+              </button>
+            )}
             <button
               onClick={() => { requireAuth(() => setMemoryOpen(true)); setMemoryPulse(0); }}
               className={`w-full rounded-xl border bg-zinc-100/80 hover:bg-zinc-200/70 dark:bg-white/[0.04] dark:hover:bg-white/[0.08] text-zinc-900 dark:text-zinc-100 px-3.5 py-2 flex items-center justify-between text-[13px] font-medium transition-colors cursor-pointer ${
@@ -3699,13 +3709,13 @@ function Index() {
 
         {tab !== "flow" && (
           <header
-            className={`shrink-0 relative z-40 flex items-center justify-between gap-3 px-3 md:px-5 transition-colors ${
+            className={`apk-appbar shrink-0 relative z-40 flex items-center justify-between gap-2 px-3 md:px-5 transition-colors ${
               tab === "chat" && messages.length > 0
                 ? "py-2.5 border-b border-zinc-200/60 dark:border-white/[0.06] bg-background/85 backdrop-blur-md"
                 : "py-2.5 md:py-3.5"
             }`}
           >
-            <div className="flex min-w-0 flex-1 items-center gap-2.5">
+            <div className="apk-appbar-leading flex min-w-0 flex-1 items-center gap-2.5">
               <button
                 type="button"
                 onClick={() => {
@@ -3717,40 +3727,70 @@ function Index() {
               >
                 <Menu className="h-4 w-4" />
               </button>
-              {tab === "chat" && messages.length > 0 && (
+              {tab === "chat" && messages.length > 0 ? (
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-[14px] font-medium tracking-[-0.01em] text-zinc-900 dark:text-zinc-100">
                     {activeChatTitle || t("New chat")}
                   </div>
                 </div>
-              )}
+              ) : apkRuntime && tab !== "chat" ? (
+                <div className="apk-appbar-section-title min-w-0 flex-1 truncate text-[15px] font-semibold text-zinc-900 dark:text-zinc-100">
+                  {t(tab === "library" ? "Library" : tab === "saved" ? "Saved" : tab === "engine" ? "Engine" : tab === "wave" ? "Wave" : tab === "docs" ? "Docs" : "Chat")}
+                </div>
+              ) : null}
             </div>
-            {tab === "chat" && (
-              <div className="flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => openProfileTab("settings")}
-                  title={t("Choose the base language model for chatting and generation")}
-                  className="inline-flex items-center gap-1.5 rounded-full border border-zinc-200/80 dark:border-white/10 bg-white/90 hover:bg-zinc-100 dark:bg-white/[0.04] dark:hover:bg-white/[0.08] px-3 py-1.5 text-xs font-medium text-zinc-800 dark:text-zinc-200 transition-colors cursor-pointer"
+
+            {apkRuntime && tab === "chat" && (
+              <button
+                type="button"
+                onClick={() => openProfileTab("settings")}
+                title={t("Choose the base language model for chatting and generation")}
+                aria-label={t("Choose model")}
+                className="apk-model-selector inline-flex min-w-0 max-w-[54%] shrink items-center justify-center gap-1.5 rounded-full border border-zinc-200/80 dark:border-white/10 bg-white/90 hover:bg-zinc-100 dark:bg-white/[0.04] dark:hover:bg-white/[0.08] px-2.5 py-2 text-xs font-medium text-zinc-800 dark:text-zinc-200 transition-colors cursor-pointer"
+              >
+                <span
+                  aria-hidden="true"
+                  className="logo-mark apk-model-mark h-4 w-4 shrink-0"
+                  style={{ WebkitMaskImage: `url(${logoAsset})`, maskImage: `url(${logoAsset})` }}
+                />
+                <span className="truncate">
+                  {MODELS.find((m) => m.id === model)?.name || "IGseek Instinct"}
+                </span>
+                <span
+                  className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${
+                    subscriptionState.isPro
+                      ? "bg-[var(--brand-soft)] text-[var(--brand)] border border-[var(--brand-border)]"
+                      : "bg-zinc-200/70 text-zinc-700 dark:bg-white/10 dark:text-zinc-300"
+                  }`}
                 >
-                  <span
-                    aria-hidden="true"
-                    className="logo-mark apk-model-mark hidden h-4 w-4 shrink-0"
-                    style={{ WebkitMaskImage: `url(${logoAsset})`, maskImage: `url(${logoAsset})` }}
-                  />
-                  <span className="truncate max-w-[140px]">
-                    {MODELS.find((m) => m.id === model)?.name || "IGseek Instinct"}
-                  </span>
-                  <span
-                    className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${
-                      subscriptionState.isPro
-                        ? "bg-[var(--brand-soft)] text-[var(--brand)] border border-[var(--brand-border)]"
-                        : "bg-zinc-200/70 text-zinc-700 dark:bg-white/10 dark:text-zinc-300"
-                    }`}
+                  {subscriptionState.isPro ? "Pro" : "Free"}
+                </span>
+              </button>
+            )}
+
+            {tab === "chat" && (
+              <div className="apk-appbar-actions flex shrink-0 items-center gap-1">
+                {!apkRuntime && (
+                  <button
+                    type="button"
+                    onClick={() => openProfileTab("settings")}
+                    title={t("Choose the base language model for chatting and generation")}
+                    className="inline-flex min-w-0 max-w-[190px] items-center gap-1.5 rounded-full border border-zinc-200/80 dark:border-white/10 bg-white/90 hover:bg-zinc-100 dark:bg-white/[0.04] dark:hover:bg-white/[0.08] px-3 py-1.5 text-xs font-medium text-zinc-800 dark:text-zinc-200 transition-colors cursor-pointer"
                   >
-                    {subscriptionState.isPro ? "Pro" : "Free"}
-                  </span>
-                </button>
+                    <span className="truncate">
+                      {MODELS.find((m) => m.id === model)?.name || "IGseek Instinct"}
+                    </span>
+                    <span
+                      className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${
+                        subscriptionState.isPro
+                          ? "bg-[var(--brand-soft)] text-[var(--brand)] border border-[var(--brand-border)]"
+                          : "bg-zinc-200/70 text-zinc-700 dark:bg-white/10 dark:text-zinc-300"
+                      }`}
+                    >
+                      {subscriptionState.isPro ? "Pro" : "Free"}
+                    </span>
+                  </button>
+                )}
                 {messages.length > 0 && (
                   <>
                     <button
@@ -3806,12 +3846,31 @@ function Index() {
                         </span>
                       )}
                     </button>
+                    {apkRuntime && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (activeChatId) void toggleSaveChat(activeChatId, !Boolean(chats.find((chat) => chat.id === activeChatId)?.is_saved));
+                        }}
+                        disabled={!activeChatId}
+                        aria-pressed={Boolean(chats.find((chat) => chat.id === activeChatId)?.is_saved)}
+                        title={Boolean(chats.find((chat) => chat.id === activeChatId)?.is_saved) ? t("Unsave chat") : t("Save chat")}
+                        aria-label={Boolean(chats.find((chat) => chat.id === activeChatId)?.is_saved) ? t("Unsave chat") : t("Save chat")}
+                        className={`apk-appbar-action flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-zinc-200/80 dark:border-white/10 bg-white/90 dark:bg-white/[0.04] transition-colors cursor-pointer disabled:opacity-40 ${
+                          Boolean(chats.find((chat) => chat.id === activeChatId)?.is_saved)
+                            ? "text-[var(--brand)] border-[var(--brand-border)] bg-[var(--brand-soft)]"
+                            : "text-zinc-600 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-white/[0.08]"
+                        }`}
+                      >
+                        <Bookmark className="h-4 w-4" />
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={newChat}
                       title={t("New chat")}
                       aria-label={t("New chat")}
-                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-zinc-200/80 dark:border-white/10 bg-white/90 hover:bg-zinc-100 dark:bg-white/[0.04] dark:hover:bg-white/[0.08] text-zinc-700 hover:text-zinc-900 dark:text-zinc-300 dark:hover:text-white transition-colors cursor-pointer"
+                      className="apk-appbar-action flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-zinc-200/80 dark:border-white/10 bg-white/90 hover:bg-zinc-100 dark:bg-white/[0.04] dark:hover:bg-white/[0.08] text-zinc-700 hover:text-zinc-900 dark:text-zinc-300 dark:hover:text-white transition-colors cursor-pointer"
                     >
                       <SquarePen className="h-4 w-4" />
                     </button>
