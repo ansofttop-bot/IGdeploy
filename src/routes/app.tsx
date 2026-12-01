@@ -3351,7 +3351,7 @@ function Index() {
     >
       {mobileNavOpen && (
         <div
-          className="fixed inset-0 z-40 bg-background/70 backdrop-blur-sm md:hidden"
+          className="apk-nav-scrim fixed inset-0 z-40 bg-background/70 backdrop-blur-sm md:hidden"
           onClick={() => setMobileNavOpen(false)}
         />
       )}
@@ -3688,7 +3688,7 @@ function Index() {
       <main className="relative flex-1 flex flex-col min-w-0 h-full overflow-hidden">
         {!(tab === "chat" && messages.length > 0) && (
           <div
-            className="pointer-events-none absolute inset-0 opacity-[0.035]"
+            className="apk-native-canvas pointer-events-none absolute inset-0 opacity-[0.035]"
             style={{
               backgroundImage:
                 "linear-gradient(to right, currentColor 1px, transparent 1px), linear-gradient(to bottom, currentColor 1px, transparent 1px)",
@@ -3733,6 +3733,11 @@ function Index() {
                   title={t("Choose the base language model for chatting and generation")}
                   className="inline-flex items-center gap-1.5 rounded-full border border-zinc-200/80 dark:border-white/10 bg-white/90 hover:bg-zinc-100 dark:bg-white/[0.04] dark:hover:bg-white/[0.08] px-3 py-1.5 text-xs font-medium text-zinc-800 dark:text-zinc-200 transition-colors cursor-pointer"
                 >
+                  <span
+                    aria-hidden="true"
+                    className="logo-mark apk-model-mark hidden h-4 w-4 shrink-0"
+                    style={{ WebkitMaskImage: `url(${logoAsset})`, maskImage: `url(${logoAsset})` }}
+                  />
                   <span className="truncate max-w-[140px]">
                     {MODELS.find((m) => m.id === model)?.name || "IGseek Instinct"}
                   </span>
@@ -5306,13 +5311,13 @@ function ChatView({
           }}
         />
 
-        <div className="mt-5 sm:mt-6 grid grid-cols-1 sm:grid-cols-2 gap-2 w-full max-w-xl">
+        <div className="apk-native-suggestions mt-5 sm:mt-6 grid grid-cols-1 sm:grid-cols-2 gap-2 w-full max-w-xl">
           {welcomeChips.map((chip, idx) => (
             <button
               key={idx + chip.label}
               type="button"
               onClick={() => submit(t(chip.prompt))}
-              className="w-full min-w-0 min-h-[46px] rounded-2xl border border-zinc-200/80 dark:border-white/[0.08] bg-white/90 hover:bg-zinc-50 dark:bg-[#151518] dark:hover:bg-[#1b1b20] px-3.5 py-2.5 flex items-center gap-2.5 transition-colors active:scale-[0.99] group cursor-pointer text-left"
+              className="apk-native-prompt w-full min-w-0 min-h-[46px] rounded-2xl border border-zinc-200/80 dark:border-white/[0.08] bg-white/90 hover:bg-zinc-50 dark:bg-[#151518] dark:hover:bg-[#1b1b20] px-3.5 py-2.5 flex items-center gap-2.5 transition-colors active:scale-[0.99] group cursor-pointer text-left"
             >
               <span className={`flex h-7 w-7 items-center justify-center rounded-xl shrink-0 ${chip.color}`}>
                 <chip.icon className="h-3.5 w-3.5" />
