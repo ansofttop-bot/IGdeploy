@@ -1548,7 +1548,7 @@ export function FlowView({
       <div className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-8 py-6 space-y-8">
         {!selectedTask ? (
           <div className="space-y-8 max-w-3xl mx-auto pt-4 sm:pt-8">
-            <div className="flex flex-col items-center text-center space-y-3">
+            <div className="apk-flow-legacy-intro flex flex-col items-center text-center space-y-3">
               <span className="inline-flex items-center gap-1.5 rounded-full border border-black/10 dark:border-white/10 bg-zinc-100 dark:bg-white/5 px-4 py-1 text-[11px] font-semibold uppercase tracking-[0.16em] text-zinc-800 dark:text-zinc-200">
                 <Cpu className="h-3.5 w-3.5 text-black dark:text-[var(--brand)]" />
                 Autonomous Engine Studio
@@ -1894,7 +1894,8 @@ export function FlowView({
               <div className="flex items-center justify-between px-1">
                 <span className="text-xs font-semibold text-muted-foreground uppercase tracking-wider flex items-center gap-1.5">
                   <Sparkles className="h-3.5 w-3.5 text-black dark:text-[var(--brand)]" />
-                  <span>{t("Quick scenarios")}</span>
+                  <span className="apk-flow-legacy-scenario-label">{t("Quick scenarios")}</span>
+                  <span className="apk-flow-native-scenario-label">{lang === "ru" ? "Готовые сценарии" : "Ready scenarios"}</span>
                 </span>
                 <button
                   type="button"
