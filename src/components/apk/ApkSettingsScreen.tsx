@@ -22,8 +22,8 @@ const readPreference = (key: PreferenceKey, fallback: boolean) => {
   } catch { return fallback; }
 };
 
-function PreferenceSwitch({ title, subtitle, checked, onChange }: {
-  title: string; subtitle: string; checked: boolean; onChange: (value: boolean) => void;
+function PreferenceSwitch({ title, subtitle, checked, onChange, disabled = false }: {
+  title: string; subtitle: string; checked: boolean; onChange: (value: boolean) => void; disabled?: boolean;
 }) {
   return (
     <div className="apk-settings-pref-row">
@@ -32,7 +32,7 @@ function PreferenceSwitch({ title, subtitle, checked, onChange }: {
         <p className="mt-0.5 text-[11px] leading-[1.4] text-muted-foreground">{subtitle}</p>
       </div>
       <button type="button" role="switch" aria-checked={checked} onClick={() => onChange(!checked)}
-        className={`apk-settings-switch ${checked ? "is-on" : ""}`} aria-label={title}>
+        className={`apk-settings-switch ${checked ? "is-on" : ""} ${disabled ? "is-disabled" : ""}`} aria-label={title} disabled={disabled}>
         <span />
       </button>
     </div>
@@ -244,6 +244,9 @@ export function ApkSettingsScreen({
             <PreferenceSwitch title={isEn ? "Haptic feedback" : "Тактильный отклик"}
               subtitle={isEn ? "Subtle vibration on key actions" : "Мягкая вибрация при нажатиях"}
               checked={haptics} onChange={(value) => updatePreference("haptics", value)} />
+            <PreferenceSwitch title={isEn ? "Biometric app lock" : "Защита биометрией"}
+              subtitle={isEn ? "Requires a native biometric bridge, not yet available in this WebView build" : "Требует нативного биометрического моста, которого пока нет в этой WebView-сборке"}
+              checked={false} onChange={() => {}} disabled />
             {children}
           </div>
         </section>
