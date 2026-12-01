@@ -13,7 +13,7 @@ type SyncInfo = {
   error?: string | null;
   counts?: { projects?: number; chats?: number; library?: number; memories?: number };
 };
-type PreferenceKey = "compactDensity" | "welcomeCards" | "haptics" | "bottomDock";
+type PreferenceKey = "compactDensity" | "welcomeCards" | "haptics" | "bottomDock" | "biometricLock";
 
 const readPreference = (key: PreferenceKey, fallback: boolean) => {
   try {
@@ -94,6 +94,16 @@ export function ApkSettingsScreen({
   const [welcomeCards, setWelcomeCards] = useState(() => readPreference("welcomeCards", true));
   const [haptics, setHaptics] = useState(() => readPreference("haptics", true));
   const [bottomDock, setBottomDock] = useState(() => readPreference("bottomDock", true));
+  const [biometricLock, setBiometricLock] = useState(() => readPreference("biometricLock", false));
+  const biometricAvailable = useMemo(() => {
+    if (typeof window === "undefined") return false;
+    try {
+      const bridge = (window as Window & { IGseekNativeBridge?: { canUseBiometrics?: () => boolean } }).IGseekNativeBridge;
+      return Boolean(bridge?.canUseBiometrics?.());
+    } catch {
+      return false;
+    }
+  }, []);
   const initials = useMemo(
     () => (user.name || user.email || "I").split(/[\s@]+/).filter(Boolean).slice(0, 2).map((part) => part[0]).join("").toUpperCase(),
     [user.name, user.email],
@@ -108,6 +118,7 @@ export function ApkSettingsScreen({
     if (key === "welcomeCards") setWelcomeCards(value);
     if (key === "haptics") setHaptics(value);
     if (key === "bottomDock") setBottomDock(value);
+    if (key === "biometricLock") setBiometricLock(value);
   };
 
   useEffect(() => {
@@ -245,8 +256,12 @@ export function ApkSettingsScreen({
               subtitle={isEn ? "Subtle vibration on key actions" : "Мягкая вибрация при нажатиях"}
               checked={haptics} onChange={(value) => updatePreference("haptics", value)} />
             <PreferenceSwitch title={isEn ? "Biometric app lock" : "Защита биометрией"}
-              subtitle={isEn ? "Requires a native biometric bridge, not yet available in this WebView build" : "Требует нативного биометрического моста, которого пока нет в этой WebView-сборке"}
-              checked={false} onChange={() => {}} disabled />
+              subtitle={biometricAvailable
+                ? (isEn ? "Fingerprint, face or device PIN at launch and when returning to the app" : "Отпечаток, лицо или PIN при запуске и возвращении в приложение")
+                : (isEn ? "Biometric authentication is not available on this device" : "Биометрическая аутентификация недоступна на этом устройстве")}
+              checked={biometricLock}
+              onChange={(value) => updatePreference("biometricLock", value)}
+              disabled={!biometricAvailable} />
             {children}
           </div>
         </section>
