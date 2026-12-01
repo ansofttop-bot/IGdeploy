@@ -86,6 +86,7 @@ import { SubscriptionPanel } from "@/components/subscription/SubscriptionPanel";
 import { RegistrationProOfferModal } from "@/components/subscription/RegistrationProOfferModal";
 import { applyAppRuntime, isApkRuntime, markRuntimeReady } from "@/lib/app-runtime";
 import { ApkDock } from "@/components/apk/ApkDock";
+import { ApkSettingsScreen } from "@/components/apk/ApkSettingsScreen";
 
 const TContext = createContext<(k: string) => string>((k) => k);
 const useT = () => useContext(TContext);
@@ -4736,6 +4737,8 @@ function Index() {
               setAuthOpen(true);
             }}
             onClose={() => setProfileOpen(false)}
+            nativeLayout={apkRuntime}
+            onLanguageChange={setLang}
             onSignOut={signOut}
             onUpdate={updateUser}
             model={model}
@@ -12196,6 +12199,8 @@ function ProfileModal({
   onRequestAuth,
   onClose,
   onSignOut,
+  nativeLayout = false,
+  onLanguageChange,
   onUpdate,
   model,
   onModelChange,
@@ -12213,6 +12218,8 @@ function ProfileModal({
   onRequestAuth?: () => void;
   onClose: () => void;
   onSignOut: () => void;
+  nativeLayout?: boolean;
+  onLanguageChange?: (lang: LangCode) => void;
   onUpdate?: (patch: Partial<NonNullable<User>>) => void;
   model?: ModelId;
   onModelChange?: (m: ModelId) => void;
@@ -12321,6 +12328,64 @@ function ProfileModal({
       });
     }
   };
+
+  if (nativeLayout) {
+    if (activeTab === "subscription") {
+      return (
+        <main className="apk-settings-screen apk-settings-subscription">
+          <header className="apk-settings-header">
+            <button type="button" onClick={() => setActiveTab("settings")} aria-label={t("Back")} className="apk-settings-back"><ChevronLeft className="h-5 w-5" /></button>
+            <div className="min-w-0 flex-1"><h1>{t("Subscription")}</h1><p>IGseek Pro</p></div>
+          </header>
+          <div className="apk-settings-scroll">
+            <SubscriptionPanel
+              uid={user.id}
+              email={user.email}
+              isGuest={Boolean(isGuest)}
+              lang={lang}
+              t={t}
+              subscription={subscription}
+              getToken={getToken ?? (async () => "")}
+              onSubscriptionChange={(next) => onSubscriptionChange?.(next)}
+              onRequestAuth={onRequestAuth}
+            />
+          </div>
+        </main>
+      );
+    }
+
+    return (
+      <ApkSettingsScreen
+        t={t}
+        lang={lang}
+        onLanguageChange={(next) => onLanguageChange?.(next)}
+        user={user}
+        isGuest={Boolean(isGuest)}
+        subscription={subscription ?? DEFAULT_FREE_SUBSCRIPTION}
+        sync={{
+          status: cloudSync.status,
+          lastSyncedAt: cloudSync.lastSyncedAt,
+          error: cloudSync.error,
+          counts: cloudSync.counts,
+        }}
+        onSync={() => void handleManualCloudSync()}
+        onSignOut={onSignOut}
+        onOpenPro={() => setActiveTab("subscription")}
+        theme={theme}
+        onThemeChange={(next) => setTheme(next)}
+        accent={accent}
+        onAccentChange={(next) => setAccent(next as AccentId)}
+        model={selectedModel}
+        onModelChange={setSelectedModel}
+        agent={currentAgent}
+        onAgentChange={setCurrentAgent}
+        onSave={handleSave}
+        onClose={onClose}
+      >
+        <PushNotificationSettingsSection />
+      </ApkSettingsScreen>
+    );
+  }
 
   return (
     <motion.div
