@@ -4815,6 +4815,7 @@ function Index() {
               setAuthOpen(true);
             }}
             onClose={() => setProfileOpen(false)}
+            onOpenDrawer={() => { setProfileOpen(false); setMobileNavOpen(true); }}
             nativeLayout={apkRuntime}
             onLanguageChange={setLang}
             onSignOut={signOut}
@@ -12375,6 +12376,7 @@ function ProfileModal({
   onClose,
   onSignOut,
   nativeLayout = false,
+  onOpenDrawer,
   onLanguageChange,
   onUpdate,
   model,
@@ -12394,6 +12396,7 @@ function ProfileModal({
   onClose: () => void;
   onSignOut: () => void;
   nativeLayout?: boolean;
+  onOpenDrawer?: () => void;
   onLanguageChange?: (lang: LangCode) => void;
   onUpdate?: (patch: Partial<NonNullable<User>>) => void;
   model?: ModelId;
@@ -12550,7 +12553,7 @@ function ProfileModal({
         onThemeChange={(next) => setTheme(next)}
         accent={accent}
         onAccentChange={(next) => setAccent(next as AccentId)}
-        onSave={handleSave}
+        onOpenDrawer={() => onOpenDrawer?.()}
         onClose={onClose}
       >
         <PushNotificationSettingsSection />
