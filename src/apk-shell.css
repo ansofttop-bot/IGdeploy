@@ -94,3 +94,271 @@ html.apk-shell:not(.dark) .apk-dock-panel {
   background: rgba(255, 255, 255, 0.97);
   border-color: rgba(9, 9, 11, 0.13);
 }
+
+
+/* ==========================================================================
+   Native IGseek design language
+   --------------------------------------------------------------------------
+   Visual bridge from the former Jetpack Compose app to the current web
+   workspace. Functionality stays in the web app; only the APK presentation
+   receives these native proportions, surfaces and navigation details.
+   ========================================================================== */
+
+html.apk-shell {
+  --apk-dock-height: 62px;
+  --apk-dock-inset: 8px;
+  --apk-card-radius: 20px;
+  --apk-panel-bg: rgba(19, 19, 23, 0.94);
+  --apk-panel-border: rgba(255, 255, 255, 0.085);
+  --apk-composer-bg: rgba(21, 21, 26, 0.96);
+  --apk-composer-border: rgba(255, 255, 255, 0.11);
+  color-scheme: dark;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html.apk-shell.dark {
+  --background: #09090B;
+  --foreground: #F4F4F6;
+  --surface: #131317;
+  --surface-elevated: #17171C;
+  --muted-foreground: #8A8A96;
+  --border: rgba(255, 255, 255, 0.085);
+  --apk-sidebar-bg: #0E0E11;
+  --apk-panel-bg: rgba(19, 19, 23, 0.94);
+  --apk-panel-border: rgba(255, 255, 255, 0.085);
+  --apk-composer-bg: rgba(21, 21, 26, 0.96);
+  --apk-composer-border: rgba(255, 255, 255, 0.11);
+  color-scheme: dark;
+}
+
+html.apk-shell.light,
+html.apk-shell:not(.dark) {
+  --background: #F8F8FA;
+  --foreground: #09090B;
+  --surface: #FFFFFF;
+  --surface-elevated: #F3F3F6;
+  --muted-foreground: #71717A;
+  --border: rgba(9, 9, 11, 0.085);
+  --apk-sidebar-bg: #F3F3F6;
+  --apk-panel-bg: rgba(255, 255, 255, 0.97);
+  --apk-panel-border: rgba(9, 9, 11, 0.085);
+  --apk-composer-bg: rgba(255, 255, 255, 0.97);
+  --apk-composer-border: rgba(9, 9, 11, 0.13);
+  color-scheme: light;
+}
+
+html.apk-shell body,
+html.apk-shell #root {
+  background: var(--background);
+}
+
+html.apk-shell main > .apk-native-canvas {
+  opacity: 0.78 !important;
+  background-image: radial-gradient(
+    ellipse 92% 64% at 50% 0%,
+    var(--brand-soft),
+    transparent 74%
+  ) !important;
+  background-size: 100% 420px !important;
+  background-position: top center !important;
+  background-repeat: no-repeat !important;
+}
+
+/* Material-like top bar: larger Android touch targets and a calmer surface. */
+html.apk-shell main > header {
+  min-height: calc(58px + var(--apk-safe-top));
+  padding: calc(6px + var(--apk-safe-top)) 10px 6px;
+}
+
+html.apk-shell main > header button {
+  min-height: 40px;
+  touch-action: manipulation;
+}
+
+html.apk-shell main > header > div:first-child > button {
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  min-height: 44px;
+  border-radius: 14px;
+}
+
+html.apk-shell main > header > div:last-child > button:first-child {
+  min-height: 42px;
+  padding-inline: 11px;
+  background: var(--apk-panel-bg);
+  border-color: var(--apk-panel-border);
+}
+
+html.apk-shell main > header > div:last-child > button:not(:first-child) {
+  width: 40px;
+  height: 40px;
+  min-width: 40px;
+  min-height: 40px;
+  border-radius: 13px;
+}
+
+html.apk-shell .apk-model-mark {
+  display: inline-block;
+  background-color: var(--brand);
+  flex: 0 0 auto;
+}
+
+/* Former native drawer: graphite surface, measured width and real safe areas. */
+html.apk-shell aside {
+  background: var(--apk-sidebar-bg);
+  border-color: var(--apk-panel-border);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+html.apk-shell aside > div:first-child {
+  padding-top: calc(12px + var(--apk-safe-top));
+  border-color: var(--apk-panel-border);
+}
+
+html.apk-shell aside > div:nth-child(2) {
+  overscroll-behavior: contain;
+}
+
+html.apk-shell .apk-nav-scrim {
+  background: rgba(0, 0, 0, 0.56) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+html.apk-shell .glass-card {
+  background: var(--apk-panel-bg);
+  border: 1px solid var(--apk-panel-border);
+  border-radius: var(--apk-card-radius);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+html.apk-shell .glass-button,
+html.apk-shell .glass-chip,
+html.apk-shell .glass-sidebar-btn {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: none;
+}
+
+html.apk-shell .glass-button:hover,
+html.apk-shell .glass-chip:hover {
+  transform: none;
+}
+
+html.apk-shell .igseek-chat-composer {
+  background: var(--apk-composer-bg);
+  border-color: var(--apk-composer-border);
+  border-radius: 24px;
+  box-shadow: 0 10px 28px -24px rgba(0, 0, 0, 0.5);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+html.apk-shell .igseek-chat-composer:focus-within {
+  border-color: var(--brand-border);
+  box-shadow: 0 0 0 1px var(--brand-soft), 0 12px 30px -24px rgba(0, 0, 0, 0.5);
+}
+
+html.apk-shell .apk-native-suggestions {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+html.apk-shell .apk-native-prompt {
+  min-height: 68px;
+  align-items: center;
+  border-color: var(--apk-panel-border);
+  border-radius: 18px;
+  background: var(--apk-panel-bg);
+  padding: 10px 12px;
+}
+
+html.apk-shell .apk-native-prompt:hover {
+  border-color: var(--brand-border);
+  background: var(--brand-soft);
+}
+
+html.apk-shell .apk-native-prompt > span:first-child {
+  width: 32px;
+  height: 32px;
+  border-radius: 11px;
+}
+
+html.apk-shell .apk-dock {
+  padding-inline: 14px;
+  bottom: calc(8px + var(--apk-safe-bottom));
+}
+
+html.apk-shell .apk-dock-panel {
+  min-height: var(--apk-dock-height);
+  background: var(--apk-panel-bg);
+  border-color: var(--apk-panel-border);
+  border-radius: 24px;
+  box-shadow: 0 12px 30px -18px rgba(0, 0, 0, 0.55);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+html.apk-shell .apk-dock-panel button {
+  min-height: 48px;
+  touch-action: manipulation;
+}
+
+html.apk-shell button,
+html.apk-shell a,
+html.apk-shell input,
+html.apk-shell textarea,
+html.apk-shell select {
+  -webkit-tap-highlight-color: transparent;
+}
+
+html.apk-shell button:focus-visible,
+html.apk-shell a:focus-visible,
+html.apk-shell input:focus-visible,
+html.apk-shell textarea:focus-visible,
+html.apk-shell select:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}
+
+@media (max-width: 767px) {
+  html.apk-shell aside {
+    width: min(308px, calc(100vw - 44px));
+  }
+
+  html.apk-shell aside > div:first-child,
+  html.apk-shell aside > div:nth-child(2) {
+    width: 100%;
+  }
+}
+
+@media (max-width: 360px) {
+  html.apk-shell main > header {
+    gap: 6px;
+    padding-inline: 7px;
+  }
+
+  html.apk-shell main > header > div:last-child {
+    gap: 4px;
+  }
+
+  html.apk-shell main > header > div:last-child > button:first-child {
+    max-width: 168px;
+    min-width: 0;
+    gap: 5px;
+    padding-inline: 8px;
+  }
+
+  html.apk-shell .apk-native-suggestions {
+    gap: 8px;
+  }
+
+  html.apk-shell .apk-native-prompt {
+    min-height: 64px;
+    padding: 9px;
+  }
+}
