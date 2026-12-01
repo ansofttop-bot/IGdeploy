@@ -63,7 +63,7 @@ export function ApkModelAgentSheet({
                   key={item.id}
                   type="button"
                   onClick={() => { onSelectModel(item.id); onClose(); }}
-                  className={\`apk-model-sheet-option \${selected ? "is-selected" : ""}\`}
+                  className={`apk-model-sheet-option ${selected ? "is-selected" : ""}`}
                   aria-pressed={selected}
                 >
                   <span className="min-w-0 flex-1 text-left">
@@ -97,7 +97,7 @@ export function ApkModelAgentSheet({
                       onSelectAgent(item.id);
                     }
                   }}
-                  className={\`apk-model-sheet-agent \${selected ? "is-selected" : ""} \${locked ? "is-locked" : ""}\`}
+                  className={`apk-model-sheet-agent ${selected ? "is-selected" : ""} ${locked ? "is-locked" : ""}`}
                   aria-pressed={selected}
                 >
                   <span>{item.name}</span>
