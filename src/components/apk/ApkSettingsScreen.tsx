@@ -1,0 +1,292 @@
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import {
+  Check, ChevronLeft, Cloud, Crown, LogOut, Moon, RefreshCw, Sun, UserRound,
+} from "lucide-react";
+import { ACCENT_PRESETS } from "@/lib/theme";
+
+type ThemeMode = "dark" | "light";
+type ModelId = "instinct" | "chat" | "f1";
+type UserInfo = { id: string; name: string; email: string; since?: string };
+type SyncInfo = {
+  status?: "idle" | "syncing" | "synced" | "offline" | "error";
+  lastSyncedAt?: string | null;
+  error?: string | null;
+  counts?: { projects?: number; chats?: number; library?: number; memories?: number };
+};
+type PreferenceKey = "compactDensity" | "welcomeCards" | "haptics";
+
+const readPreference = (key: PreferenceKey, fallback: boolean) => {
+  try {
+    const raw = window.localStorage.getItem(\`igseek:apk:\${key}\`);
+    return raw === null ? fallback : raw === "1";
+  } catch { return fallback; }
+};
+
+function PreferenceSwitch({ title, subtitle, checked, onChange }: {
+  title: string; subtitle: string; checked: boolean; onChange: (value: boolean) => void;
+}) {
+  return (
+    <div className="apk-settings-pref-row">
+      <div className="min-w-0 flex-1">
+        <div className="text-[13px] font-medium text-foreground">{title}</div>
+        <p className="mt-0.5 text-[11px] leading-[1.4] text-muted-foreground">{subtitle}</p>
+      </div>
+      <button type="button" role="switch" aria-checked={checked} onClick={() => onChange(!checked)}
+        className={\`apk-settings-switch \${checked ? "is-on" : ""}\`} aria-label={title}>
+        <span />
+      </button>
+    </div>
+  );
+}
+
+function ThemePreview({ mode, selected, onClick, title }: {
+  mode: ThemeMode; selected: boolean; onClick: () => void; title: string;
+}) {
+  const dark = mode === "dark";
+  return (
+    <button type="button" onClick={onClick} aria-pressed={selected}
+      className={\`apk-theme-preview \${dark ? "is-dark" : "is-light"} \${selected ? "is-selected" : ""}\`}>
+      <span className="apk-theme-preview-window">
+        <span className="apk-theme-preview-top"><i /><b /></span>
+        <span className="apk-theme-preview-lines"><i /><i /><i /></span>
+        <span className="apk-theme-preview-message" />
+      </span>
+      <span className="apk-theme-preview-label">
+        {dark ? <Moon className="h-3.5 w-3.5" /> : <Sun className="h-3.5 w-3.5" />}
+        {title}
+        {selected && <Check className="ml-auto h-3.5 w-3.5" />}
+      </span>
+    </button>
+  );
+}
+
+export function ApkSettingsScreen({
+  t, lang, onLanguageChange, user, isGuest, subscription, sync, onSync, onSignOut,
+  onOpenPro, theme, onThemeChange, accent, onAccentChange, model, onModelChange,
+  agent, onAgentChange, onSave, onClose, children,
+}: {
+  t: (key: string) => string;
+  lang: string;
+  onLanguageChange: (lang: "ru" | "en") => void;
+  user: UserInfo;
+  isGuest: boolean;
+  subscription: { isPro?: boolean; daysLeft?: number };
+  sync: SyncInfo;
+  onSync: () => void;
+  onSignOut: () => void;
+  onOpenPro: () => void;
+  theme: string;
+  onThemeChange: (theme: ThemeMode) => void;
+  accent: string;
+  onAccentChange: (accent: string) => void;
+  model: ModelId;
+  onModelChange: (model: ModelId) => void;
+  agent: string;
+  onAgentChange: (agent: string) => void;
+  onSave: () => void;
+  onClose: () => void;
+  children?: ReactNode;
+}) {
+  const isEn = lang === "en";
+  const isDark = theme === "dark";
+  const isPro = Boolean(subscription.isPro);
+  const [compactDensity, setCompactDensity] = useState(() => readPreference("compactDensity", false));
+  const [welcomeCards, setWelcomeCards] = useState(() => readPreference("welcomeCards", true));
+  const [haptics, setHaptics] = useState(() => readPreference("haptics", true));
+  const initials = useMemo(
+    () => (user.name || user.email || "I").split(/[\s@]+/).filter(Boolean).slice(0, 2).map((part) => part[0]).join("").toUpperCase(),
+    [user.name, user.email],
+  );
+
+  const updatePreference = (key: PreferenceKey, value: boolean) => {
+    try {
+      window.localStorage.setItem(\`igseek:apk:\${key}\`, value ? "1" : "0");
+      window.dispatchEvent(new CustomEvent("igseek:apk-preferences-changed", { detail: { key, value } }));
+    } catch {}
+    if (key === "compactDensity") setCompactDensity(value);
+    if (key === "welcomeCards") setWelcomeCards(value);
+    if (key === "haptics") setHaptics(value);
+  };
+
+  useEffect(() => {
+    document.documentElement.classList.toggle("apk-compact-messages", compactDensity);
+  }, [compactDensity]);
+
+  const syncLabel = sync.status === "syncing"
+    ? (isEn ? "Syncing cloud…" : "Синхронизация…")
+    : sync.status === "synced"
+      ? (isEn ? "Cloud synced" : "Облако синхронизировано")
+      : sync.status === "offline"
+        ? (isEn ? "Offline mode" : "Нет сети")
+        : sync.status === "error"
+          ? (isEn ? "Sync paused" : "Ошибка синхронизации")
+          : isGuest
+            ? (isEn ? "Local guest mode" : "Локальный гостевой режим")
+            : (isEn ? "Account connected" : "Аккаунт подключён");
+
+  return (
+    <main className="apk-settings-screen">
+      <header className="apk-settings-header">
+        <button type="button" onClick={onClose} aria-label={t("Back")} className="apk-settings-back">
+          <ChevronLeft className="h-5 w-5" />
+        </button>
+        <div className="min-w-0 flex-1">
+          <h1>{isEn ? "Settings" : "Настройки"}</h1>
+          <p>{isPro ? "IGseek Pro" : "IGseek Free"} · {isEn ? "Account & app" : "Аккаунт и приложение"}</p>
+        </div>
+        <button type="button" onClick={onClose} aria-label={t("Close")} className="apk-settings-close">×</button>
+      </header>
+
+      <div className="apk-settings-scroll">
+        <section className="apk-settings-section">
+          <div className="apk-settings-account">
+            <div className="apk-settings-account-top">
+              <div className="apk-settings-avatar">{initials || <UserRound className="h-5 w-5" />}</div>
+              <div className="min-w-0 flex-1">
+                <div className="apk-settings-account-name">{user.name || "IGseek"}</div>
+                <div className="apk-settings-account-email">{user.email || (isEn ? "Guest account" : "Гостевой аккаунт")}</div>
+                <div className={\`apk-settings-sync \${sync.status === "synced" ? "is-synced" : ""}\`}>
+                  <Cloud className="h-3.5 w-3.5" /><span>{syncLabel}</span>
+                </div>
+                {sync.error && <p className="mt-1 text-[10px] text-red-500">{sync.error}</p>}
+              </div>
+              {!isGuest && (
+                <button type="button" onClick={onSync} disabled={sync.status === "syncing"}
+                  className="apk-settings-icon-action" title={isEn ? "Sync now" : "Синхронизировать"}>
+                  <RefreshCw className={\`h-4 w-4 \${sync.status === "syncing" ? "animate-spin" : ""}\`} />
+                </button>
+              )}
+            </div>
+            <div className="apk-settings-account-stats">
+              <div><b>{sync.counts?.chats ?? 0}</b><span>{t("Chats")}</span></div>
+              <div><b>{sync.counts?.projects ?? 0}</b><span>{t("Projects")}</span></div>
+              <div><b>{sync.counts?.library ?? 0}</b><span>{t("Library")}</span></div>
+              <div><b>{sync.counts?.memories ?? 0}</b><span>{t("Memory")}</span></div>
+            </div>
+            <div className="apk-settings-account-actions">
+              <button type="button" onClick={onSignOut} className="apk-settings-secondary">
+                <LogOut className="h-4 w-4" />{t("Sign out")}
+              </button>
+              <button type="button" onClick={onOpenPro} className={\`apk-settings-pro \${isPro ? "is-active" : ""}\`}>
+                <Crown className="h-4 w-4" />
+                {isPro
+                  ? (subscription.daysLeft && subscription.daysLeft > 3650 ? "IGseek Pro ∞" : \`IGseek Pro · \${subscription.daysLeft ?? 0}d\`)
+                  : "IGseek Pro"}
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <section className="apk-settings-section">
+          <div className="apk-settings-section-heading">
+            <h2>{isEn ? "Appearance" : "Оформление"}</h2>
+            <span>{isDark ? (isEn ? \`Dark · \${accent}\` : \`Тёмная · \${accent}\`) : (isEn ? "Light · Monochrome" : "Светлая · Монохром")}</span>
+          </div>
+          <div className="apk-settings-card">
+            <div className="apk-theme-grid">
+              <ThemePreview mode="dark" title={isEn ? "Dark" : "Тёмная"} selected={isDark} onClick={() => onThemeChange("dark")} />
+              <ThemePreview mode="light" title={isEn ? "Light" : "Светлая"} selected={!isDark} onClick={() => onThemeChange("light")} />
+            </div>
+            {isDark ? (
+              <div className="apk-settings-accents">
+                <div className="apk-settings-subheading">{isEn ? "Accent color" : "Цвет акцента"}</div>
+                <div className="apk-settings-accent-grid">
+                  {ACCENT_PRESETS.map((preset) => {
+                    const selected = accent === preset.id;
+                    const isFree = preset.id === "default" || preset.id === "black" || preset.id === "blue";
+                    const locked = !isFree && !isPro;
+                    return (
+                      <button key={preset.id} type="button" disabled={locked}
+                        onClick={() => onAccentChange(preset.id)}
+                        className={\`apk-settings-accent \${selected ? "is-selected" : ""} \${locked ? "is-locked" : ""}\`}
+                        aria-pressed={selected} title={locked ? \`\${t(preset.name)} · Pro\` : t(preset.name)}>
+                        <i style={{ background: preset.swatch }} />
+                        <span>{t(preset.name)}</span>
+                        {selected && <Check className="h-3.5 w-3.5" />}
+                        {locked && <Crown className="h-3 w-3" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : (
+              <div className="apk-settings-monochrome-note">
+                <i />
+                <span>{isEn
+                  ? \`Light theme uses pure monochrome black. Your dark accent (\${accent}) is saved.\`
+                  : \`Светлая тема использует чёрный акцент. Тёмный цвет (\${accent}) сохранён.\`}</span>
+              </div>
+            )}
+            <div className="apk-settings-language">
+              <div className="apk-settings-subheading">{isEn ? "Interface language" : "Язык интерфейса"}</div>
+              <div className="apk-settings-language-toggle">
+                <button type="button" onClick={() => onLanguageChange("ru")} aria-pressed={!isEn} className={!isEn ? "is-selected" : ""}>Русский</button>
+                <button type="button" onClick={() => onLanguageChange("en")} aria-pressed={isEn} className={isEn ? "is-selected" : ""}>English</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section className="apk-settings-section">
+          <div className="apk-settings-section-heading"><h2>{isEn ? "Mobile experience" : "Удобство приложения"}</h2></div>
+          <div className="apk-settings-card apk-settings-preferences">
+            <PreferenceSwitch title={isEn ? "Compact message density" : "Компактные отступы в чате"}
+              subtitle={isEn ? "Show more message lines on screen" : "Больше текста на экране одновременно"}
+              checked={compactDensity} onChange={(value) => updatePreference("compactDensity", value)} />
+            <PreferenceSwitch title={isEn ? "Welcome suggestion cards" : "Карточки подсказок на старте"}
+              subtitle={isEn ? "Show quick starter prompts in empty chat" : "Показывать быстрые идеи в пустом чате"}
+              checked={welcomeCards} onChange={(value) => updatePreference("welcomeCards", value)} />
+            <PreferenceSwitch title={isEn ? "Haptic feedback" : "Тактильный отклик"}
+              subtitle={isEn ? "Subtle vibration on key actions" : "Мягкая вибрация при нажатиях"}
+              checked={haptics} onChange={(value) => updatePreference("haptics", value)} />
+            {children}
+          </div>
+        </section>
+
+        <section className="apk-settings-section">
+          <div className="apk-settings-section-heading">
+            <h2>{isEn ? "AI preferences" : "Настройки ИИ"}</h2>
+            <span>{isEn ? "Applied to new chats" : "Для новых чатов"}</span>
+          </div>
+          <div className="apk-settings-card apk-settings-ai">
+            <div className="apk-settings-subheading">{isEn ? "Language model" : "Языковая модель"}</div>
+            <div className="apk-settings-model-grid">
+              {[
+                { id: "instinct", name: "IGseek Instinct", hint: isEn ? "Balanced" : "Универсальная" },
+                { id: "chat", name: "IGseek Chat", hint: isEn ? "Conversation" : "Диалог" },
+                { id: "f1", name: "IGseek Flash", hint: isEn ? "Reasoning" : "Анализ" },
+              ].map((item) => (
+                <button key={item.id} type="button" onClick={() => onModelChange(item.id as ModelId)}
+                  aria-pressed={model === item.id} className={\`apk-settings-model \${model === item.id ? "is-selected" : ""}\`}>
+                  <span>{item.name}</span><small>{item.hint}</small>
+                  {model === item.id && <Check className="h-3.5 w-3.5" />}
+                </button>
+              ))}
+            </div>
+            <div className="apk-settings-subheading mt-4">{isEn ? "Assistant mode" : "Режим ассистента"}</div>
+            <div className="apk-settings-agent-grid">
+              {[
+                { id: "universal", label: isEn ? "Universal" : "Универсальный" },
+                { id: "mentor", label: isEn ? "Learning" : "Учитель" },
+                { id: "psy", label: isEn ? "Psychologist" : "Психолог" },
+                { id: "coder", label: isEn ? "Code" : "Код" },
+                { id: "hacker", label: "Hacker" },
+                { id: "creative", label: isEn ? "Creative" : "Креативный" },
+              ].map((item) => (
+                <button type="button" key={item.id} onClick={() => onAgentChange(item.id)}
+                  aria-pressed={agent === item.id} className={\`apk-settings-agent \${agent === item.id ? "is-selected" : ""}\`}>
+                  {item.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        </section>
+
+        <div className="apk-settings-footer">
+          <button type="button" onClick={onClose} className="apk-settings-secondary">{t("Cancel")}</button>
+          <button type="button" onClick={onSave} className="apk-settings-save">{t("Save")}</button>
+        </div>
+      </div>
+    </main>
+  );
+}
