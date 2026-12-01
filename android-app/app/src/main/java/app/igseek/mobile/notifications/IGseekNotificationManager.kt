@@ -72,6 +72,8 @@ object IGseekNotificationManager {
 
     fun triggerOrSchedule(context: Context, event: PushNotificationEvent): Boolean {
         ensureChannels(context)
+        // Do not report a scheduled reminder when Android cannot display it.
+        if (!hasNotificationPermission(context)) return false
         val now = System.currentTimeMillis()
         var fireAtMs = now
 
@@ -112,7 +114,7 @@ object IGseekNotificationManager {
         source: String = "general",
         notificationId: Int = (System.currentTimeMillis() and 0x7FFFFFFF).toInt()
     ): Boolean {
-        if (!deliveredIds.add(notificationId)) {
+        if (deliveredIds.contains(notificationId)) {
             return true
         }
         ensureChannels(context)
@@ -152,6 +154,7 @@ object IGseekNotificationManager {
 
         return runCatching {
             NotificationManagerCompat.from(context).notify(notificationId, builder.build())
+            deliveredIds.add(notificationId)
             true
         }.getOrDefault(false)
     }
@@ -181,7 +184,7 @@ object IGseekNotificationManager {
             }, delayMs)
         }
 
-        val alarmManager = appContext.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return true
+        val alarmManager = appContext.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return false
         val intent = Intent(appContext, NotificationAlarmReceiver::class.java).apply {
             putExtra(EXTRA_TITLE, title)
             putExtra(EXTRA_BODY, body)
@@ -212,6 +215,6 @@ object IGseekNotificationManager {
                 }
             }
             true
-        }.getOrDefault(true)
+        }.getOrDefault(false)
     }
 }
