@@ -4310,7 +4310,7 @@ function Index() {
                   />
                 </TabWrap>
               )}
-              {tab === "wave" && <TabWrap key="wave"><WaveView onGoToChat={() => setTab("chat")} onOpenLibrary={() => setTab("library")} /></TabWrap>}
+              {tab === "wave" && <TabWrap key="wave"><WaveView onGoToChat={() => setTab("chat")} onOpenLibrary={() => setTab("library")} nativeLayout={apkRuntime} isVoiceRecording={chatVoice.isRecording} isVoiceTranscribing={chatVoice.isTranscribing} onToggleVoice={() => chatVoice.toggle()} /></TabWrap>}
               {tab === "docs" && <TabWrap key="docs"><DocsView onOpenLibrary={() => setTab("library")} /></TabWrap>}
             </AnimatePresence>
           </div>
@@ -4414,7 +4414,7 @@ function Index() {
                 <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 sm:px-3 pb-2.5 pt-1">
                   <details className={apkRuntime ? "apk-tools-details" : "apk-tools-details--web"} open={!apkRuntime}>
                     {apkRuntime && <summary aria-label={t("Tools & attachments")} title={t("Tools & attachments")}><Plus className="h-5 w-5" /></summary>}
-                    <div className="apk-tools-menu-content flex flex-wrap items-center gap-1 min-w-0">
+                    <div className="apk-tools-menu-content flex flex-wrap items-center gap-1 min-w-0" onClick={(event) => { if ((event.target as HTMLElement).closest("button")) event.currentTarget.closest("details")?.removeAttribute("open"); }}>
                     <button
                       type="button"
                       onClick={() => {
@@ -5030,6 +5030,17 @@ function ChatView({
   const lang = useLang();
   const isEn = lang === "en";
   const [heroLongTextOpen, setHeroLongTextOpen] = useState(false);
+  const [showWelcomeCards, setShowWelcomeCards] = useState(() => {
+    try { return window.localStorage.getItem("igseek:apk:welcomeCards") !== "0"; } catch { return true; }
+  });
+  useEffect(() => {
+    const sync = (event: Event) => {
+      const detail = (event as CustomEvent<{ key?: string; value?: boolean }>).detail;
+      if (detail?.key === "welcomeCards") setShowWelcomeCards(Boolean(detail.value));
+    };
+    window.addEventListener("igseek:apk-preferences-changed", sync);
+    return () => window.removeEventListener("igseek:apk-preferences-changed", sync);
+  }, []);
   const heroComposerRef = useRef<HTMLTextAreaElement | null>(null);
   const syncHeroComposerHeight = useAutoResizeTextarea(heroComposerRef, input, {
     maxViewportFraction: 0.4,
@@ -5170,7 +5181,7 @@ function ChatView({
 
   if (messages.length > 0) {
     return (
-      <div className="flex flex-col gap-4 sm:gap-5 w-full min-w-0 max-w-full">
+      <div className="apk-chat-feed flex flex-col gap-4 sm:gap-5 w-full min-w-0 max-w-full">
         {messages.map((m, i) => (
           <MessageBubble
             key={m.id}
@@ -5457,6 +5468,7 @@ function ChatView({
           }}
         />
 
+        {(!nativeLayout || showWelcomeCards) && (
         <div className="apk-native-suggestions mt-5 sm:mt-6 grid grid-cols-1 sm:grid-cols-2 gap-2 w-full max-w-xl">
           {welcomeChips.map((chip, idx) => (
             <button
@@ -5481,6 +5493,7 @@ function ChatView({
             </button>
           ))}
         </div>
+        )}
       </motion.div>
     </>
   );
@@ -11593,8 +11606,10 @@ Engine Studio automatically parses these blocks and writes files directly into t
   );
 }
 
-function WaveView({ onGoToChat, onOpenLibrary }: { onGoToChat: () => void; onOpenLibrary?: () => void }) {
+function WaveView({ onGoToChat, onOpenLibrary, nativeLayout = false, isVoiceRecording = false, isVoiceTranscribing = false, onToggleVoice }: { onGoToChat: () => void; onOpenLibrary?: () => void; nativeLayout?: boolean; isVoiceRecording?: boolean; isVoiceTranscribing?: boolean; onToggleVoice?: () => void }) {
   const t = useT();
+  const lang = useLang();
+  const isEn = lang === "en";
   const capabilities = [
     {
       icon: Mic,
@@ -11627,6 +11642,88 @@ function WaveView({ onGoToChat, onOpenLibrary }: { onGoToChat: () => void; onOpe
       desc: t("Communicate more naturally, almost like on a regular phone call."),
     },
   ];
+
+  if (nativeLayout) {
+    const nativeCapabilities = isEn
+      ? [
+          { icon: Mic, title: "Hands-free voice", desc: "Speak naturally without typing a single word." },
+          { icon: Volume2, title: "Spoken AI replies", desc: "Live audio answers crafted for listening on the go." },
+          { icon: Radio, title: "Real-time duplex", desc: "Full two-way conversation with low latency." },
+          { icon: AudioLines, title: "Natural interrupts", desc: "Jump in mid-sentence and steer the dialogue." },
+        ]
+      : [
+          { icon: Mic, title: "Голос без печати", desc: "Общайтесь свободно, не набирая текст руками." },
+          { icon: Volume2, title: "Живые ответы ИИ", desc: "Озвучка ответов в реальном времени на ходу." },
+          { icon: Radio, title: "Диалог как звонок", desc: "Двусторонняя голосовая сессия с минимальной задержкой." },
+          { icon: AudioLines, title: "Естественный ритм", desc: "Перебивайте и уточняйте мысли на лету." },
+        ];
+    return (
+      <div className="apk-wave-view">
+        <div className="apk-wave-intro">
+          <div className="apk-wave-mark"><AudioLines className="h-6 w-6" /></div>
+          <span className="apk-wave-status">{isEn ? "VOICE STUDIO · IN PROGRESS" : "ГОЛОСОВАЯ СТУДИЯ · В РАЗРАБОТКЕ"}</span>
+          <h1>IGseek Wave</h1>
+          <p>{isEn
+            ? "A dedicated space for voice-first conversations. Live AI calls are in development."
+            : "Отдельное пространство для общения голосом. Полноценные голосовые звонки с ИИ ещё разрабатываются."}</p>
+        </div>
+
+        <section className="apk-wave-studio">
+          <h2>{isEn ? "Live voice studio" : "Живой голос с IGseek"}</h2>
+          <p>{isEn
+            ? "Live voice calls are coming soon. You can already dictate a prompt into Chat with one tap."
+            : "Голосовые звонки появятся в будущих обновлениях. Уже сейчас можно надиктовать запрос в чат одним касанием."}</p>
+          <div className={`apk-wave-equalizer ${isVoiceRecording ? "is-listening" : ""}`} aria-hidden="true">
+            {Array.from({ length: 21 }, (_, index) => (
+              <span key={index} style={{ "--bar-index": index } as React.CSSProperties} />
+            ))}
+          </div>
+          <button
+            type="button"
+            className={`apk-wave-mic ${isVoiceRecording ? "is-recording" : ""}`}
+            onClick={() => onToggleVoice?.()}
+            disabled={isVoiceTranscribing}
+            aria-pressed={isVoiceRecording}
+            aria-label={isVoiceRecording ? (isEn ? "Stop dictation" : "Остановить диктовку") : (isEn ? "Start dictation" : "Начать диктовку")}
+          >
+            {isVoiceTranscribing ? <Loader2 className="h-6 w-6 animate-spin" /> : isVoiceRecording ? <MicOff className="h-6 w-6" /> : <Mic className="h-6 w-6" />}
+          </button>
+          <span className="apk-wave-mic-hint">
+            {isVoiceTranscribing
+              ? (isEn ? "Transcribing…" : "Распознаю речь…")
+              : isVoiceRecording
+                ? (isEn ? "Listening · tap to finish" : "Слушаю · нажмите, чтобы закончить")
+                : (isEn ? "Tap microphone to dictate into Chat" : "Нажмите микрофон, чтобы надиктовать в чат")}
+          </span>
+        </section>
+
+        <div className="apk-wave-section-heading">
+          <h2>{isEn ? "Coming in Wave Live" : "Что появится в Wave Live"}</h2>
+          <span>{isEn ? "In progress" : "В разработке"}</span>
+        </div>
+        <div className="apk-wave-capabilities">
+          {nativeCapabilities.map((cap) => (
+            <article className="apk-wave-capability" key={cap.title}>
+              <span><cap.icon className="h-4 w-4" /></span>
+              <h3>{cap.title}</h3>
+              <p>{cap.desc}</p>
+            </article>
+          ))}
+        </div>
+
+        <div className="apk-wave-actions">
+          {onOpenLibrary && (
+            <button type="button" className="apk-wave-library" onClick={onOpenLibrary}>
+              <BookOpen className="h-4 w-4" />Library
+            </button>
+          )}
+          <button type="button" className="apk-wave-chat" onClick={onGoToChat}>
+            <MessageSquare className="h-4 w-4" />{isEn ? "Open Chat" : "В чат"}
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6 pb-8">
