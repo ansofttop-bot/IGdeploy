@@ -11209,7 +11209,7 @@ Engine Studio automatically parses these blocks and writes files directly into t
               </div>
             </form>
 
-            <div className="apk-engine-starters-heading">
+            <div className="hidden apk-engine-starters-heading">
               <strong>{lang === "ru" ? "Стартовые шаблоны" : "Starter templates"}</strong>
               <span>Live HTML/JS</span>
             </div>
@@ -11250,11 +11250,11 @@ Engine Studio automatically parses these blocks and writes files directly into t
                     key={idx}
                     type="button"
                     onClick={() => void generateWithAI(item.prompt)}
-                    className="apk-engine-template-card"
+                    className="apk-engine-template-card flex min-w-0 flex-col gap-2 rounded-2xl border border-zinc-200 dark:border-white/10 bg-white dark:bg-[#141416]/90 p-3 text-left shadow-sm transition-all active:scale-98 cursor-pointer"
                   >
                     <span className="apk-engine-template-top">
-                      <span className="apk-engine-template-icon"><IconComp className="h-5 w-5" /></span>
-                      <span className="apk-engine-template-category">{item.category}</span>
+                      <span className="apk-engine-template-icon flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-zinc-100 dark:bg-white/5 text-black dark:text-[var(--brand)]"><IconComp className="h-5 w-5" /></span>
+                      <span className="apk-engine-template-category text-[10px] text-muted-foreground">{item.category}</span>
                     </span>
                     <strong>{item.title}</strong>
                     <span className="apk-engine-template-description">{item.subtitle}</span>
