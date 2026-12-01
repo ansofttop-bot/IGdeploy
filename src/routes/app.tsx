@@ -4836,7 +4836,11 @@ function Index() {
         {memoryOpen && user && (
           <MemoryModal
             onClose={() => setMemoryOpen(false)}
-            onOpenDrawer={() => { setMemoryOpen(false); setMobileNavOpen(true); }}
+            onOpenDrawer={() => {
+              setMemoryOpen(false);
+              if (window.innerWidth < 768) setMobileNavOpen(true);
+              else setSidebarOpen(true);
+            }}
             nativeLayout={apkRuntime}
             lang={lang}
           />
