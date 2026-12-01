@@ -2,5 +2,5 @@
 <resources>
     <string name="app_name">IGseek</string>
     <!-- The single page hosted by the APK WebView. -->
-    <string name="app_web_url" translatable="false">https://igeek-chat.lovable.app</string>
+    <string name="app_web_url" translatable="false">https://i-gdeploy-luan.vercel.app</string>
 </resources>
