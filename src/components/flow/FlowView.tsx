@@ -1480,7 +1480,7 @@ export function FlowView({
         </div>
 
         <div className="flex items-center gap-2">
-          <div className="hidden sm:flex items-center gap-1 rounded-full border border-zinc-200 dark:border-white/10 bg-zinc-100 dark:bg-white/5 p-1">
+          <div className="hidden sm:flex apk-flow-header-autonomy items-center gap-1 rounded-full border border-zinc-200 dark:border-white/10 bg-zinc-100 dark:bg-white/5 p-1">
             {(["assist", "semi-auto", "autopilot"] as FlowAutonomyLevel[]).map((lvl) => {
               const lockedPro = lvl === "autopilot" && !isUserProStatus(usageUid);
               return (
@@ -1928,7 +1928,7 @@ export function FlowView({
                         setAutonomy(chip.recommendedAutonomy);
                         toast.info(`${t("Selected scenario:")} ${t(chip.name)}`);
                       }}
-                      className="apk-flow-scenario-card group"
+                      className="apk-flow-scenario-card group w-full min-w-0 flex flex-col gap-2 rounded-2xl border border-zinc-200 dark:border-white/10 bg-white dark:bg-[#141416]/90 p-3 text-left shadow-sm transition-all active:scale-98 cursor-pointer"
                     >
                       <span className="apk-flow-scenario-top">
                         <span className={`apk-flow-scenario-icon ${chip.color}`}>
