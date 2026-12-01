@@ -1492,3 +1492,143 @@ html.apk-shell .apk-chat-welcome .apk-native-suggestions {
     animation: none;
   }
 }
+
+
+/* Compose chat: starter cards sit above the composer, which stays at the bottom. */
+html.apk-shell .apk-chat-welcome {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 100%;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  width: 100%;
+  max-width: 560px;
+  padding: 8px 2px calc(12px + var(--apk-safe-bottom));
+  text-align: center;
+}
+html.apk-shell .apk-chat-welcome > .relative.mb-5 {
+  flex: 0 0 auto;
+  margin-bottom: 11px;
+}
+html.apk-shell .apk-chat-welcome .apk-chat-welcome-title,
+html.apk-shell .apk-chat-welcome > p {
+  flex: 0 0 auto;
+  align-self: center;
+}
+html.apk-shell .apk-chat-welcome > p { margin-top: 5px; }
+html.apk-shell .apk-chat-welcome .apk-native-suggestions {
+  order: 1;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  width: 100%;
+  max-width: 520px;
+  gap: 10px;
+  margin: auto auto 16px;
+}
+html.apk-shell .apk-chat-welcome .apk-native-prompt {
+  display: flex;
+  min-width: 0;
+  min-height: 108px;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: flex-start;
+  gap: 7px;
+  border: 1px solid var(--apk-panel-border);
+  border-radius: 18px;
+  padding: 12px;
+  background: var(--apk-panel-bg);
+  text-align: left;
+}
+html.apk-shell .apk-chat-welcome .apk-native-prompt > span:first-child {
+  display: flex;
+  width: 34px;
+  height: 34px;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  border-radius: 11px;
+}
+html.apk-shell .apk-chat-welcome .apk-native-prompt > span:last-child {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+html.apk-shell .apk-chat-welcome .apk-native-prompt > span:last-child > span:first-child {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--foreground);
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 1.35;
+  white-space: normal;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+html.apk-shell .apk-chat-welcome .apk-native-prompt > span:last-child > span:last-child {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--muted-foreground);
+  font-size: 10.5px;
+  line-height: 1.35;
+  white-space: normal;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+html.apk-shell .apk-chat-welcome > form.igseek-chat-composer {
+  order: 2;
+  flex: 0 0 auto;
+  width: 100%;
+  max-width: 560px;
+  margin-top: 0;
+  align-self: center;
+}
+html.apk-shell .apk-chat-welcome > form.igseek-chat-composer textarea {
+  min-height: 46px;
+  padding-top: 13px;
+}
+html.apk-shell .apk-chat-welcome > form.igseek-chat-composer .apk-tools-details > summary {
+  width: 38px;
+  height: 38px;
+}
+
+/* Flatten the notification card into the same settings surface. */
+html.apk-shell .apk-settings-preferences > .rounded-xl {
+  margin: 0 -15px;
+  padding: 12px 15px;
+  border: 0;
+  border-top: 1px solid var(--border);
+  border-radius: 0;
+  background: transparent;
+}
+html.apk-shell .apk-settings-switch.is-disabled {
+  opacity: .45;
+  cursor: not-allowed;
+}
+html.apk-shell .apk-settings-switch:focus-visible,
+html.apk-shell .apk-settings-language-toggle button:focus-visible,
+html.apk-shell .apk-theme-preview:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}
+
+@media (max-height: 700px) {
+  html.apk-shell .apk-chat-welcome { padding-top: 2px; }
+  html.apk-shell .apk-chat-welcome > .relative.mb-5 { margin-bottom: 5px; }
+  html.apk-shell .apk-chat-welcome .apk-native-suggestions {
+    gap: 7px;
+    margin-bottom: 9px;
+  }
+  html.apk-shell .apk-chat-welcome .apk-native-prompt {
+    min-height: 88px;
+    padding: 9px 10px;
+  }
+}
+@media (max-width: 360px) {
+  html.apk-shell .apk-chat-welcome .apk-native-suggestions { gap: 7px; }
+  html.apk-shell .apk-chat-welcome .apk-native-prompt {
+    min-height: 100px;
+    padding: 10px;
+  }
+}
