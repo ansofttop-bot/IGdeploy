@@ -904,8 +904,13 @@ class IGseekViewModel(application: Application) : AndroidViewModel(application) 
                 if (isEn) "in $mins min" else "через $mins мин"
             }
             showToast(
-                if (isEn) "Push reminder scheduled ($formattedTime)"
-                else "Push-напоминание запланировано ($formattedTime)"
+                if (delivered) {
+                    if (isEn) "Push reminder scheduled ($formattedTime)"
+                    else "Push-напоминание запланировано ($formattedTime)"
+                } else {
+                    if (isEn) "Could not schedule the reminder. Check Android alarm and notification permissions."
+                    else "Не удалось запланировать напоминание. Проверьте разрешения Android на будильники и уведомления."
+                }
             )
         } else if (!delivered) {
             showToast("${event.title}: ${event.body}".take(110))
