@@ -3995,6 +3995,10 @@ function Index() {
                     onRequireAuth={() => setAuthOpen(true)}
                     onLocked={() => setProfileOpen(true)}
                     isPro={subscriptionState.isPro}
+                    nativeLayout={apkRuntime}
+                    nativeModelLabel={MODELS.find((m) => m.id === model)?.name || "IGseek Instinct"}
+                    nativePlanLabel={subscriptionState.isPro ? "Pro" : "Free"}
+                    nativeAgentLabel={AGENTS.find((a) => a.id === agent)?.name || "Universal"}
                     onOpenSubscription={() => openProfileTab("subscription")}
                     thinking={thinking}
                     onToggleThinking={() => {
@@ -4369,7 +4373,9 @@ function Index() {
                 />
 
                 <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 sm:px-3 pb-2.5 pt-1">
-                  <div className="flex flex-wrap items-center gap-1 min-w-0">
+                  <details className={apkRuntime ? "apk-tools-details" : "apk-tools-details--web"} open={!apkRuntime}>
+                    {apkRuntime && <summary aria-label={t("Tools & attachments")} title={t("Tools & attachments")}><Plus className="h-5 w-5" /></summary>}
+                    <div className="apk-tools-menu-content flex flex-wrap items-center gap-1 min-w-0">
                     <button
                       type="button"
                       onClick={() => {
@@ -4552,7 +4558,8 @@ function Index() {
                     >
                       <Globe className="h-4 w-4" />
                     </button>
-                  </div>
+                    </div>
+                  </details>
 
                   <div className="flex shrink-0 items-center gap-1.5 ml-auto">
                     {input.trim().length >= 3 && !isSending && (
@@ -4934,6 +4941,10 @@ function ChatView({
   onRegenerate,
   onSelectVariant,
   messagesEndRef,
+  nativeLayout = false,
+  nativeModelLabel = "IGseek Instinct",
+  nativePlanLabel = "Free",
+  nativeAgentLabel = "Universal",
 }: {
   isAuthed: boolean;
   isLocked: boolean;
@@ -4969,8 +4980,14 @@ function ChatView({
   onRegenerate?: (msgId: string) => void;
   onSelectVariant?: (msgId: string, variantIdx: number) => void;
   messagesEndRef: React.RefObject<HTMLDivElement | null>;
+  nativeLayout?: boolean;
+  nativeModelLabel?: string;
+  nativePlanLabel?: string;
+  nativeAgentLabel?: string;
 }) {
   const t = useT();
+  const lang = useLang();
+  const isEn = lang === "en";
   const [heroLongTextOpen, setHeroLongTextOpen] = useState(false);
   const heroComposerRef = useRef<HTMLTextAreaElement | null>(null);
   const syncHeroComposerHeight = useAutoResizeTextarea(heroComposerRef, input, {
@@ -4982,6 +4999,7 @@ function ChatView({
     Array<{
       icon: any;
       label: string;
+      hint?: string;
       prompt: string;
       category: string;
       color: string;
@@ -4989,6 +5007,24 @@ function ChatView({
   >([]);
 
   useEffect(() => {
+    if (nativeLayout) {
+      const nativePool = isEn
+        ? [
+            { icon: TrendingUp, label: "Analyze trends", hint: "in your niche this week", prompt: "Analyze the biggest emerging trends in tech and AI productivity this week", category: "Analytics", color: "bg-[var(--brand-soft)] text-[var(--brand)]" },
+            { icon: Code2, label: "Write clean code", hint: "architecture & edge cases", prompt: "Write a clean TypeScript utility with strong types and edge-case handling", category: "Code", color: "bg-cyan-500/10 text-cyan-600 dark:text-cyan-300" },
+            { icon: Compass, label: "Build a roadmap", hint: "14-day focused plan", prompt: "Create a structured 14-day roadmap to launch a side project from scratch", category: "Planning", color: "bg-blue-500/10 text-blue-600 dark:text-blue-300" },
+            { icon: Sparkles, label: "Brainstorm ideas", hint: "fresh angles & concepts", prompt: "Give me 5 original product ideas that solve real everyday problems", category: "Ideas", color: "bg-purple-500/10 text-purple-600 dark:text-purple-300" },
+          ]
+        : [
+            { icon: TrendingUp, label: "Объясни просто", hint: "сложные темы на примерах", prompt: "Объясни простыми словами, как работают нейросети и трансформеры", category: "Обучение", color: "bg-[var(--brand-soft)] text-[var(--brand)]" },
+            { icon: Code2, label: "Напиши код", hint: "чисто и с разбором", prompt: "Напиши чистый и современный скрипт с разбором архитектуры и крайних случаев", category: "Код", color: "bg-cyan-500/10 text-cyan-600 dark:text-cyan-300" },
+            { icon: Compass, label: "Составь план", hint: "пошагово с приоритетами", prompt: "Составь пошаговый план запуска IT-проекта на 14 дней с приоритетами", category: "Планирование", color: "bg-blue-500/10 text-blue-600 dark:text-blue-300" },
+            { icon: Sparkles, label: "Придумай идеи", hint: "свежие решения и концепты", prompt: "Предложи 5 свежих идей для продукта, которые реально решают повседневные задачи", category: "Идеи", color: "bg-purple-500/10 text-purple-600 dark:text-purple-300" },
+          ];
+      setWelcomeChips(nativePool);
+      return;
+    }
+
     const pool = [
       {
         icon: TrendingUp,
@@ -5037,48 +5073,47 @@ function ChatView({
         label: "TypeScript service",
         prompt: "Write an efficient TypeScript module for parallel data processing",
         category: "Code",
-        color: "bg-cyan-500/10 text-cyan-600 dark:bg-cyan-500/15 dark:text-cyan-400",
+        color: "bg-cyan-500/10 text-cyan-600 dark:text-cyan-300",
       },
       {
         icon: Globe,
         label: "AI news summary",
         prompt: "Find the latest news about artificial intelligence today",
         category: "Web search",
-        color: "bg-green-500/10 text-green-600 dark:bg-green-500/15 dark:text-green-400",
+        color: "bg-green-500/10 text-green-600 dark:text-green-300",
       },
       {
         icon: Brain,
         label: "Attachments & memory",
         prompt: "Read my recent attachments from memory and summarize the key points",
         category: "Memory",
-        color: "bg-pink-500/10 text-pink-600 dark:bg-pink-500/15 dark:text-pink-400",
+        color: "bg-pink-500/10 text-pink-600 dark:text-pink-300",
       },
       {
         icon: Zap,
         label: "Marketing strategy",
         prompt: "Create a step-by-step plan for launching a product and acquiring customers",
         category: "Strategy",
-        color: "bg-orange-500/10 text-orange-600 dark:bg-orange-500/15 dark:text-orange-400",
+        color: "bg-orange-500/10 text-orange-600 dark:text-orange-300",
       },
       {
         icon: Users,
         label: "Competitor audit",
         prompt: "Run a quick audit of key competitors and their market positioning",
         category: "Analysis",
-        color: "bg-indigo-500/10 text-indigo-600 dark:bg-indigo-500/15 dark:text-indigo-400",
+        color: "bg-indigo-500/10 text-indigo-600 dark:text-indigo-300",
       },
       {
         icon: Hash,
         label: "Content topics",
         prompt: "Suggest 5 high-impact topics for this week's content plan",
         category: "Content",
-        color: "bg-rose-500/10 text-rose-600 dark:bg-rose-500/15 dark:text-rose-400",
+        color: "bg-rose-500/10 text-rose-600 dark:text-rose-300",
       },
     ];
-
     const shuffled = [...pool].sort(() => Math.random() - 0.5);
     setWelcomeChips(shuffled.slice(0, 4));
-  }, []);
+  }, [nativeLayout, isEn]);
 
   const guard = (): boolean => {
     if (!isAuthed) { onRequireAuth(); return false; }
@@ -5139,19 +5174,27 @@ function ChatView({
           <span
             role="img"
             aria-label="IGseek"
-            className="logo-mark relative h-20 w-20"
+            className={`logo-mark relative ${nativeLayout ? "h-16 w-16" : "h-20 w-20"}`}
             style={{ WebkitMaskImage: `url(${logoAsset})`, maskImage: `url(${logoAsset})` }}
           />
         </div>
 
-        <h1 className="font-display text-4xl sm:text-5xl md:text-6xl text-zinc-900 dark:text-white font-normal tracking-tight">
-          {t("What are we")}{" "}
-          <span className="font-serif italic text-black dark:text-[var(--brand)] font-normal">{t("seeking")}</span>{" "}
-          {t("today?")}
+        <h1 className={nativeLayout
+          ? "apk-chat-welcome-title text-[25px] sm:text-[28px] font-semibold tracking-tight text-zinc-900 dark:text-white"
+          : "font-display text-4xl sm:text-5xl md:text-6xl text-zinc-900 dark:text-white font-normal tracking-tight"}
+        >
+          {nativeLayout
+            ? (isEn ? "How can I help today?" : "Чем помочь сегодня?")
+            : <>{t("What are we")}{" "}<span className="font-serif italic text-black dark:text-[var(--brand)] font-normal">{t("seeking")}</span>{" "}{t("today?")}</>}
         </h1>
 
-        <p className="mt-3.5 max-w-md text-[14px] md:text-[15px] leading-relaxed text-zinc-600 dark:text-zinc-400">
-          {t("Your AI research assistant — explore ideas, analyze signals, and create content that actually performs.")}
+        <p className={nativeLayout
+          ? "mt-2 text-xs leading-relaxed text-zinc-500 dark:text-zinc-400"
+          : "mt-3.5 max-w-md text-[14px] md:text-[15px] leading-relaxed text-zinc-600 dark:text-zinc-400"}
+        >
+          {nativeLayout
+            ? `${nativeModelLabel} · ${nativePlanLabel} · ${nativeAgentLabel}`
+            : t("Your AI research assistant — explore ideas, analyze signals, and create content that actually performs.")}
         </p>
 
         <div className="mt-8 flex w-full max-w-xl flex-col">
@@ -5195,7 +5238,9 @@ function ChatView({
               className="w-full min-w-0 min-h-[44px] max-h-[184px] resize-none bg-transparent px-4 pt-3.5 pb-2 text-[15px] leading-[1.5] text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none text-left"
             />
             <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 sm:px-3 pb-2.5 pt-1">
-              <div className="flex flex-wrap items-center gap-1 min-w-0">
+              <details className={nativeLayout ? "apk-tools-details" : "apk-tools-details--web"} open={!nativeLayout}>
+                {nativeLayout && <summary aria-label={t("Tools & attachments")} title={t("Tools & attachments")}><Plus className="h-5 w-5" /></summary>}
+                <div className="apk-tools-menu-content flex flex-wrap items-center gap-1 min-w-0">
                 <button
                   type="button"
                   onClick={() => { if (guard()) onAttach(); }}
@@ -5302,7 +5347,8 @@ function ChatView({
                     <Globe className="h-4 w-4" />
                   </button>
                 )}
-              </div>
+                </div>
+              </details>
               <div className="flex shrink-0 items-center gap-1.5 ml-auto">
                 {onEnhancePrompt && input.trim().length >= 3 && !isSending && (
                   <button
@@ -5381,8 +5427,15 @@ function ChatView({
               <span className={`flex h-7 w-7 items-center justify-center rounded-xl shrink-0 ${chip.color}`}>
                 <chip.icon className="h-3.5 w-3.5" />
               </span>
-              <span className="text-[13px] text-zinc-800 dark:text-zinc-200 font-medium truncate">
-                {t(chip.label)}
+              <span className="min-w-0 flex-1 text-left">
+                <span className="block truncate text-[13px] font-semibold text-zinc-800 dark:text-zinc-200">
+                  {t(chip.label)}
+                </span>
+                {chip.hint && (
+                  <span className="mt-0.5 block truncate text-[11px] leading-tight text-zinc-500 dark:text-zinc-400">
+                    {t(chip.hint)}
+                  </span>
+                )}
               </span>
             </button>
           ))}
