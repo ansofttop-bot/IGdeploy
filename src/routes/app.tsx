@@ -264,8 +264,8 @@ const navPrimary: { id: TabId; icon: typeof MessageSquare; label: string; soon?:
   { id: "chat", icon: MessageSquare, label: "Chat" },
   { id: "flow", icon: Workflow, label: "Flow" },
   { id: "library", icon: Library, label: "Library" },
-  { id: "engine", icon: Code2, label: "Engine" },
   { id: "saved", icon: Bookmark, label: "Saved" },
+  { id: "engine", icon: Code2, label: "Engine" },
   { id: "wave", icon: AudioLines, label: "Wave", soon: true },
   { id: "docs", icon: FileCode, label: "Docs" },
 ];
@@ -696,10 +696,15 @@ function Index() {
   const [editingChatId, setEditingChatId] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState("");
   const [chatSearch, setChatSearch] = useState("");
+  const [activeDrawerProjectId, setActiveDrawerProjectId] = useState<string | null>(null);
   const filteredChats = useMemo(() => {
     const q = chatSearch.trim().toLowerCase();
-    return q ? chats.filter((c) => c.title.toLowerCase().includes(q)) : chats;
-  }, [chats, chatSearch]);
+    return chats.filter((chat) => {
+      const matchesSearch = !q || chat.title.toLowerCase().includes(q);
+      const matchesProject = !activeDrawerProjectId || chat.project_id === activeDrawerProjectId;
+      return matchesSearch && matchesProject;
+    });
+  }, [chats, chatSearch, activeDrawerProjectId]);
 
   const [prefsHydrated, setPrefsHydrated] = useState(false);
   const savingChatIdRef = useRef<string | null>(null);
@@ -3497,6 +3502,10 @@ function Index() {
 
               {navPrimary
                 .filter((n) => n.id !== "chat")
+                .sort((a, b) => apkRuntime
+                  ? ["flow", "library", "engine", "saved", "wave", "docs"].indexOf(a.id) -
+                    ["flow", "library", "engine", "saved", "wave", "docs"].indexOf(b.id)
+                  : 0)
                 .map(({ id, icon: Icon, label, soon }) => {
                 const active = tab === id;
                 return (
@@ -3520,6 +3529,39 @@ function Index() {
                 );
               })}
             </nav>
+
+            {apkRuntime && projects.length > 0 && (
+              <div className="apk-drawer-folders mt-3 mb-2 w-full">
+                <div className="px-3 pb-2 text-[11px] font-medium text-zinc-500 dark:text-zinc-400">{t("Folders")}</div>
+                <div className="flex w-full gap-1.5 overflow-x-auto pb-1">
+                  <button
+                    type="button"
+                    onClick={() => setActiveDrawerProjectId(null)}
+                    className={`shrink-0 rounded-full border px-3 py-1.5 text-[11px] font-medium transition-colors ${
+                      activeDrawerProjectId === null
+                        ? "border-[var(--brand-border)] bg-[var(--brand-soft)] text-[var(--brand)]"
+                        : "border-zinc-200/80 bg-zinc-100/70 text-zinc-600 dark:border-white/10 dark:bg-white/[0.03] dark:text-zinc-400"
+                    }`}
+                  >
+                    {t("All")}
+                  </button>
+                  {projects.map((project) => (
+                    <button
+                      key={project.id}
+                      type="button"
+                      onClick={() => setActiveDrawerProjectId(project.id)}
+                      className={`max-w-[132px] shrink-0 truncate rounded-full border px-3 py-1.5 text-[11px] font-medium transition-colors ${
+                        activeDrawerProjectId === project.id
+                          ? "border-[var(--brand-border)] bg-[var(--brand-soft)] text-[var(--brand)]"
+                          : "border-zinc-200/80 bg-zinc-100/70 text-zinc-600 dark:border-white/10 dark:bg-white/[0.03] dark:text-zinc-400"
+                      }`}
+                    >
+                      {project.name}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
 
             <div className="my-2 border-t border-zinc-200/80 dark:border-white/[0.08] w-full" />
 
@@ -3732,10 +3774,6 @@ function Index() {
                   <div className="truncate text-[14px] font-medium tracking-[-0.01em] text-zinc-900 dark:text-zinc-100">
                     {activeChatTitle || t("New chat")}
                   </div>
-                </div>
-              ) : apkRuntime && tab !== "chat" ? (
-                <div className="apk-appbar-section-title min-w-0 flex-1 truncate text-[15px] font-semibold text-zinc-900 dark:text-zinc-100">
-                  {t(tab === "library" ? "Library" : tab === "saved" ? "Saved" : tab === "engine" ? "Engine" : tab === "wave" ? "Wave" : tab === "docs" ? "Docs" : "Chat")}
                 </div>
               ) : null}
             </div>
