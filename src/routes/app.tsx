@@ -614,7 +614,7 @@ function Index() {
       const target = event.target as HTMLElement | null;
       if (!target?.closest("button, a, [role=button], [role=switch]")) return;
       try {
-        if (window.localStorage.getItem("igseek:apk:haptics") === "1") {
+        if (window.localStorage.getItem("igseek:apk:haptics") !== "0") {
           const vibration = (navigator as Navigator & { vibrate?: (pattern: number | number[]) => boolean }).vibrate;
           vibration?.call(navigator, 8);
         }
