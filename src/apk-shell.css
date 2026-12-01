@@ -1892,6 +1892,9 @@ html.apk-shell .apk-settings-accent-grid {
 
 
 /* Reference-aligned APK screens. These rules never affect the browser UI. */
+html.apk-shell .apk-flow-header-autonomy {
+  display: none;
+}
 html.apk-shell .apk-flow-native-title {
   display: flex;
   min-width: 0;
