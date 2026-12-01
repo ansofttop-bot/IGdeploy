@@ -4477,7 +4477,7 @@ function Index() {
                 <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 sm:px-3 pb-2.5 pt-1">
                   <details className={apkRuntime ? "apk-tools-details" : "apk-tools-details--web"} open={!apkRuntime}>
                     {apkRuntime && <summary aria-label={t("Tools & attachments")} title={t("Tools & attachments")}><Plus className="h-5 w-5" /></summary>}
-                    <div className="apk-tools-menu-content flex flex-wrap items-center gap-1 min-w-0" onClick={(event) => { if ((event.target as HTMLElement).closest("button")) event.currentTarget.closest("details")?.removeAttribute("open"); }}>
+                    <div className="apk-tools-menu-content flex flex-wrap items-center gap-1 min-w-0" onClick={(event) => { if (apkRuntime && (event.target as HTMLElement).closest("button")) event.currentTarget.closest("details")?.removeAttribute("open"); }}>
                     <button
                       type="button"
                       onClick={() => {
@@ -5371,7 +5371,7 @@ function ChatView({
             <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 sm:px-3 pb-2.5 pt-1">
               <details className={nativeLayout ? "apk-tools-details" : "apk-tools-details--web"} open={!nativeLayout}>
                 {nativeLayout && <summary aria-label={t("Tools & attachments")} title={t("Tools & attachments")}><Plus className="h-5 w-5" /></summary>}
-                <div className="apk-tools-menu-content flex flex-wrap items-center gap-1 min-w-0">
+                <div className="apk-tools-menu-content flex flex-wrap items-center gap-1 min-w-0" onClick={(event) => { if (nativeLayout && (event.target as HTMLElement).closest("button")) event.currentTarget.closest("details")?.removeAttribute("open"); }}>
                 <button
                   type="button"
                   onClick={() => { if (guard()) onAttach(); }}
