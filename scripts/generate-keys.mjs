@@ -2,10 +2,13 @@
 import crypto from "node:crypto";
 
 const KEY_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-const SELF_VERIFYING_KEY_SECRET = (
-  process.env.LICENSE_KEY_SIGNING_SECRET ||
-  "igseek-self-verifying-license-v1-4fd03e11-fc9e-4fa2-be0f-2768555bf9ec"
-).trim();
+const SELF_VERIFYING_KEY_SECRET = (process.env.LICENSE_KEY_SIGNING_SECRET || "").trim();
+
+if (Buffer.byteLength(SELF_VERIFYING_KEY_SECRET, "utf8") < 32) {
+  throw new Error(
+    "Set LICENSE_KEY_SIGNING_SECRET to the same random secret (at least 32 bytes) used by the production verifier before generating keys.",
+  );
+}
 
 const DAYS_TO_DURATION_CODE = {
   1: "D1",
