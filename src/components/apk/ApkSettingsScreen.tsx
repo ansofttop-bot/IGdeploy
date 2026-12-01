@@ -13,7 +13,7 @@ type SyncInfo = {
   error?: string | null;
   counts?: { projects?: number; chats?: number; library?: number; memories?: number };
 };
-type PreferenceKey = "compactDensity" | "welcomeCards" | "haptics";
+type PreferenceKey = "compactDensity" | "welcomeCards" | "haptics" | "bottomDock";
 
 const readPreference = (key: PreferenceKey, fallback: boolean) => {
   try {
@@ -93,6 +93,7 @@ export function ApkSettingsScreen({
   const [compactDensity, setCompactDensity] = useState(() => readPreference("compactDensity", false));
   const [welcomeCards, setWelcomeCards] = useState(() => readPreference("welcomeCards", true));
   const [haptics, setHaptics] = useState(() => readPreference("haptics", true));
+  const [bottomDock, setBottomDock] = useState(() => readPreference("bottomDock", true));
   const initials = useMemo(
     () => (user.name || user.email || "I").split(/[\s@]+/).filter(Boolean).slice(0, 2).map((part) => part[0]).join("").toUpperCase(),
     [user.name, user.email],
@@ -106,6 +107,7 @@ export function ApkSettingsScreen({
     if (key === "compactDensity") setCompactDensity(value);
     if (key === "welcomeCards") setWelcomeCards(value);
     if (key === "haptics") setHaptics(value);
+    if (key === "bottomDock") setBottomDock(value);
   };
 
   useEffect(() => {
@@ -230,6 +232,9 @@ export function ApkSettingsScreen({
         <section className="apk-settings-section">
           <div className="apk-settings-section-heading"><h2>{isEn ? "Mobile experience" : "Удобство приложения"}</h2></div>
           <div className="apk-settings-card apk-settings-preferences">
+            <PreferenceSwitch title={isEn ? "Floating bottom dock" : "Нижняя панель вкладок"}
+              subtitle={isEn ? "Quick one-hand access to Chat, Flow, Library and Engine" : "Быстрое переключение Чат, Flow, Library и Engine одной рукой"}
+              checked={bottomDock} onChange={(value) => updatePreference("bottomDock", value)} />
             <PreferenceSwitch title={isEn ? "Compact message density" : "Компактные отступы в чате"}
               subtitle={isEn ? "Show more message lines on screen" : "Больше текста на экране одновременно"}
               checked={compactDensity} onChange={(value) => updatePreference("compactDensity", value)} />
