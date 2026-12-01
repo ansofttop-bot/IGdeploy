@@ -5,7 +5,6 @@ import {
 import { ACCENT_PRESETS } from "@/lib/theme";
 
 type ThemeMode = "dark" | "light";
-type ModelId = "instinct" | "chat" | "f1";
 type UserInfo = { id: string; name: string; email: string; since?: string };
 type SyncInfo = {
   status?: "idle" | "syncing" | "synced" | "offline" | "error";
@@ -62,8 +61,7 @@ function ThemePreview({ mode, selected, onClick, title }: {
 
 export function ApkSettingsScreen({
   t, lang, onLanguageChange, user, isGuest, subscription, sync, onSync, onSignOut,
-  onOpenPro, theme, onThemeChange, accent, onAccentChange, model, onModelChange,
-  agent, onAgentChange, onSave, onClose, children,
+  onOpenPro, theme, onThemeChange, accent, onAccentChange, onSave, onClose, children,
 }: {
   t: (key: string) => string;
   lang: string;
@@ -79,10 +77,6 @@ export function ApkSettingsScreen({
   onThemeChange: (theme: ThemeMode) => void;
   accent: string;
   onAccentChange: (accent: string) => void;
-  model: ModelId;
-  onModelChange: (model: ModelId) => void;
-  agent: string;
-  onAgentChange: (agent: string) => void;
   onSave: () => void;
   onClose: () => void;
   children?: ReactNode;
@@ -170,12 +164,6 @@ export function ApkSettingsScreen({
                 </button>
               )}
             </div>
-            <div className="apk-settings-account-stats">
-              <div><b>{sync.counts?.chats ?? 0}</b><span>{t("Chats")}</span></div>
-              <div><b>{sync.counts?.projects ?? 0}</b><span>{t("Projects")}</span></div>
-              <div><b>{sync.counts?.library ?? 0}</b><span>{t("Library")}</span></div>
-              <div><b>{sync.counts?.memories ?? 0}</b><span>{t("Memory")}</span></div>
-            </div>
             <div className="apk-settings-account-actions">
               <button type="button" onClick={onSignOut} className="apk-settings-secondary">
                 <LogOut className="h-4 w-4" />{t("Sign out")}
@@ -204,17 +192,21 @@ export function ApkSettingsScreen({
               <div className="apk-settings-accents">
                 <div className="apk-settings-subheading">{isEn ? "Accent color" : "Цвет акцента"}</div>
                 <div className="apk-settings-accent-grid">
-                  {ACCENT_PRESETS.map((preset) => {
-                    const selected = accent === preset.id;
-                    const isFree = preset.id === "default" || preset.id === "black" || preset.id === "blue";
+                  {ACCENT_PRESETS.filter((preset) => preset.id !== "default").map((preset) => {
+                    const selected = accent === preset.id || (accent === "default" && preset.id === "red");
+                    const isFree = preset.id === "black" || preset.id === "blue";
                     const locked = !isFree && !isPro;
                     return (
-                      <button key={preset.id} type="button" disabled={locked}
-                        onClick={() => onAccentChange(preset.id)}
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => locked ? onOpenPro() : onAccentChange(preset.id)}
                         className={`apk-settings-accent ${selected ? "is-selected" : ""} ${locked ? "is-locked" : ""}`}
-                        aria-pressed={selected} title={locked ? `${t(preset.name)} · Pro` : t(preset.name)}>
+                        aria-pressed={selected}
+                        title={locked ? `${t(preset.name)} · Pro` : t(preset.name)}
+                      >
                         <i style={{ background: preset.swatch }} />
-                        <span>{t(preset.name)}</span>
+                        <span>{locked ? `${t(preset.name)} · Pro` : t(preset.name)}</span>
                         {selected && <Check className="h-3.5 w-3.5" />}
                         {locked && <Crown className="h-3 w-3" />}
                       </button>
@@ -263,45 +255,6 @@ export function ApkSettingsScreen({
               onChange={(value) => updatePreference("biometricLock", value)}
               disabled={!biometricAvailable} />
             {children}
-          </div>
-        </section>
-
-        <section className="apk-settings-section">
-          <div className="apk-settings-section-heading">
-            <h2>{isEn ? "AI preferences" : "Настройки ИИ"}</h2>
-            <span>{isEn ? "Applied to new chats" : "Для новых чатов"}</span>
-          </div>
-          <div className="apk-settings-card apk-settings-ai">
-            <div className="apk-settings-subheading">{isEn ? "Language model" : "Языковая модель"}</div>
-            <div className="apk-settings-model-grid">
-              {[
-                { id: "instinct", name: "IGseek Instinct", hint: isEn ? "Balanced" : "Универсальная" },
-                { id: "chat", name: "IGseek Chat", hint: isEn ? "Conversation" : "Диалог" },
-                { id: "f1", name: "IGseek Flash", hint: isEn ? "Reasoning" : "Анализ" },
-              ].map((item) => (
-                <button key={item.id} type="button" onClick={() => onModelChange(item.id as ModelId)}
-                  aria-pressed={model === item.id} className={`apk-settings-model ${model === item.id ? "is-selected" : ""}`}>
-                  <span>{item.name}</span><small>{item.hint}</small>
-                  {model === item.id && <Check className="h-3.5 w-3.5" />}
-                </button>
-              ))}
-            </div>
-            <div className="apk-settings-subheading mt-4">{isEn ? "Assistant mode" : "Режим ассистента"}</div>
-            <div className="apk-settings-agent-grid">
-              {[
-                { id: "universal", label: isEn ? "Universal" : "Универсальный" },
-                { id: "mentor", label: isEn ? "Learning" : "Учитель" },
-                { id: "psy", label: isEn ? "Psychologist" : "Психолог" },
-                { id: "coder", label: isEn ? "Code" : "Код" },
-                { id: "hacker", label: "Hacker" },
-                { id: "creative", label: isEn ? "Creative" : "Креативный" },
-              ].map((item) => (
-                <button type="button" key={item.id} onClick={() => onAgentChange(item.id)}
-                  aria-pressed={agent === item.id} className={`apk-settings-agent ${agent === item.id ? "is-selected" : ""}`}>
-                  {item.label}
-                </button>
-              ))}
-            </div>
           </div>
         </section>
 
