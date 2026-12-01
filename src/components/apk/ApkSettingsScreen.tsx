@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import {
-  Check, ChevronLeft, Cloud, Crown, LogOut, Moon, RefreshCw, Sun, UserRound,
+  Check, Cloud, Crown, LogOut, Menu, Moon, RefreshCw, Sun, UserRound,
 } from "lucide-react";
 import { ACCENT_PRESETS } from "@/lib/theme";
 
@@ -61,7 +61,7 @@ function ThemePreview({ mode, selected, onClick, title }: {
 
 export function ApkSettingsScreen({
   t, lang, onLanguageChange, user, isGuest, subscription, sync, onSync, onSignOut,
-  onOpenPro, theme, onThemeChange, accent, onAccentChange, onSave, onClose, children,
+  onOpenPro, theme, onThemeChange, accent, onAccentChange, onOpenDrawer, onClose, children,
 }: {
   t: (key: string) => string;
   lang: string;
@@ -77,7 +77,7 @@ export function ApkSettingsScreen({
   onThemeChange: (theme: ThemeMode) => void;
   accent: string;
   onAccentChange: (accent: string) => void;
-  onSave: () => void;
+  onOpenDrawer: () => void;
   onClose: () => void;
   children?: ReactNode;
 }) {
@@ -134,12 +134,12 @@ export function ApkSettingsScreen({
   return (
     <main className="apk-settings-screen">
       <header className="apk-settings-header">
-        <button type="button" onClick={onClose} aria-label={t("Back")} className="apk-settings-back">
-          <ChevronLeft className="h-5 w-5" />
+        <button type="button" onClick={onOpenDrawer} aria-label={t("Toggle sidebar")} className="apk-settings-back">
+          <Menu className="h-5 w-5" />
         </button>
         <div className="min-w-0 flex-1">
           <h1>{isEn ? "Settings" : "Настройки"}</h1>
-          <p>{isPro ? "IGseek Pro" : "IGseek Free"} · {isEn ? "Account & app" : "Аккаунт и приложение"}</p>
+          <p>{isPro ? "IGseek Pro" : "IGseek Free"}</p>
         </div>
         <button type="button" onClick={onClose} aria-label={t("Close")} className="apk-settings-close">×</button>
       </header>
@@ -233,7 +233,7 @@ export function ApkSettingsScreen({
         </section>
 
         <section className="apk-settings-section">
-          <div className="apk-settings-section-heading"><h2>{isEn ? "Mobile experience" : "Удобство приложения"}</h2></div>
+          <div className="apk-settings-section-heading"><h2>{isEn ? "Mobile experience" : "Удобство и защита"}</h2></div>
           <div className="apk-settings-card apk-settings-preferences">
             <PreferenceSwitch title={isEn ? "Floating bottom dock" : "Нижняя панель вкладок"}
               subtitle={isEn ? "Quick one-hand access to Chat, Flow, Library and Engine" : "Быстрое переключение Чат, Flow, Library и Engine одной рукой"}
@@ -247,6 +247,7 @@ export function ApkSettingsScreen({
             <PreferenceSwitch title={isEn ? "Haptic feedback" : "Тактильный отклик"}
               subtitle={isEn ? "Subtle vibration on key actions" : "Мягкая вибрация при нажатиях"}
               checked={haptics} onChange={(value) => updatePreference("haptics", value)} />
+            {children}
             <PreferenceSwitch title={isEn ? "Biometric app lock" : "Защита биометрией"}
               subtitle={biometricAvailable
                 ? (isEn ? "Fingerprint, face or device PIN at launch and when returning to the app" : "Отпечаток, лицо или PIN при запуске и возвращении в приложение")
@@ -254,14 +255,9 @@ export function ApkSettingsScreen({
               checked={biometricLock}
               onChange={(value) => updatePreference("biometricLock", value)}
               disabled={!biometricAvailable} />
-            {children}
           </div>
         </section>
 
-        <div className="apk-settings-footer">
-          <button type="button" onClick={onClose} className="apk-settings-secondary">{t("Cancel")}</button>
-          <button type="button" onClick={onSave} className="apk-settings-save">{t("Save")}</button>
-        </div>
       </div>
     </main>
   );
