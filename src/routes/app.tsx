@@ -87,6 +87,7 @@ import { RegistrationProOfferModal } from "@/components/subscription/Registratio
 import { applyAppRuntime, isApkRuntime, markRuntimeReady } from "@/lib/app-runtime";
 import { ApkDock } from "@/components/apk/ApkDock";
 import { ApkSettingsScreen } from "@/components/apk/ApkSettingsScreen";
+import { ApkModelAgentSheet } from "@/components/apk/ApkModelAgentSheet";
 
 const TContext = createContext<(k: string) => string>((k) => k);
 const useT = () => useContext(TContext);
@@ -647,6 +648,7 @@ function Index() {
   const [langOpen, setLangOpen] = useState(false);
   const [model, setModel] = useState<ModelId>("instinct");
   const [agent, setAgent] = useState<AgentId>("universal");
+  const [modelSheetOpen, setModelSheetOpen] = useState(false);
   const [agentOpen, setAgentOpen] = useState(false);
 
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -3841,7 +3843,7 @@ function Index() {
             {apkRuntime && tab === "chat" && (
               <button
                 type="button"
-                onClick={() => openProfileTab("settings")}
+                onClick={() => setModelSheetOpen(true)}
                 title={t("Choose the base language model for chatting and generation")}
                 aria-label={t("Choose model")}
                 className="apk-model-selector inline-flex min-w-0 max-w-[54%] shrink items-center justify-center gap-1.5 rounded-full border border-zinc-200/80 dark:border-white/10 bg-white/90 hover:bg-zinc-100 dark:bg-white/[0.04] dark:hover:bg-white/[0.08] px-2.5 py-2 text-xs font-medium text-zinc-800 dark:text-zinc-200 transition-colors cursor-pointer"
@@ -3863,6 +3865,7 @@ function Index() {
                 >
                   {subscriptionState.isPro ? "Pro" : "Free"}
                 </span>
+                <ChevronDown className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
               </button>
             )}
 
@@ -4781,6 +4784,21 @@ function Index() {
         )}
       </main>
 
+      {apkRuntime && (
+        <ApkModelAgentSheet
+          open={modelSheetOpen}
+          lang={lang}
+          isPro={subscriptionState.isPro}
+          model={model}
+          agent={agent}
+          models={MODELS}
+          agents={AGENTS}
+          onClose={() => setModelSheetOpen(false)}
+          onSelectModel={(next) => setModel(next as ModelId)}
+          onSelectAgent={(next) => setAgent(next as AgentId)}
+          onOpenPro={() => openProfileTab("subscription")}
+        />
+      )}
       <AnimatePresence>{authOpen && <AuthModal onClose={() => setAuthOpen(false)} onAuthed={handleAuthed} />}</AnimatePresence>
       <AnimatePresence>
         {profileOpen && user && (
@@ -12532,10 +12550,6 @@ function ProfileModal({
         onThemeChange={(next) => setTheme(next)}
         accent={accent}
         onAccentChange={(next) => setAccent(next as AccentId)}
-        model={selectedModel}
-        onModelChange={setSelectedModel}
-        agent={currentAgent}
-        onAgentChange={setCurrentAgent}
         onSave={handleSave}
         onClose={onClose}
       >
