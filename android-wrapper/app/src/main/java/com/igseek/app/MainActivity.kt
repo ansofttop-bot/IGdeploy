@@ -20,6 +20,9 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
+import androidx.core.content.ContextCompat
 import androidx.core.view.WindowInsetsControllerCompat
 
 class MainActivity : AppCompatActivity() {
@@ -34,6 +37,206 @@ class MainActivity : AppCompatActivity() {
     private var splashOverlay: View? = null
     private var splashHidden = false
     private var bodyBg: Int = Color.parseColor("#F8F8FA")
+
+    private var biometricLockOverlay: View? = null
+    private var biometricLockStatus: TextView? = null
+    private var biometricPromptActive = false
+    private var biometricUnlocked = false
+    private var initialResumeHandled = false
+    private var shouldRequireUnlockOnResume = false
+
+    private fun biometricAuthenticators(): Int =
+        BiometricManager.Authenticators.BIOMETRIC_STRONG or
+            BiometricManager.Authenticators.DEVICE_CREDENTIAL
+
+    private fun canAuthenticateBiometrics(): Boolean =
+        BiometricManager.from(this).canAuthenticate(biometricAuthenticators()) ==
+            BiometricManager.BIOMETRIC_SUCCESS
+
+    private fun isBiometricLockEnabled(): Boolean =
+        themePrefs.getString(BIOMETRIC_LOCK_KEY, "0") == "1"
+
+    private fun disableUnavailableBiometricLock() {
+        themePrefs.edit().putString(BIOMETRIC_LOCK_KEY, "0").apply()
+        biometricUnlocked = true
+        shouldRequireUnlockOnResume = false
+    }
+
+    private fun buildBiometricLockOverlay(): View {
+        val dark = isDarkThemeChosen()
+        val bg = Color.parseColor(if (dark) "#09090B" else "#F8F8FA")
+        val fg = Color.parseColor(if (dark) "#F4F4F6" else "#09090B")
+        val muted = Color.parseColor(if (dark) "#8A8A96" else "#71717A")
+        val accent = Color.parseColor("#EF4444")
+        val pad = TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_DIP, 28f, resources.displayMetrics
+        ).toInt()
+
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(pad, pad, pad, pad)
+        }
+
+        val title = TextView(this).apply {
+            text = "IGseek"
+            setTextColor(fg)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 25f)
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+        }
+
+        val subtitle = TextView(this).apply {
+            text = "App locked"
+            setTextColor(fg)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            gravity = Gravity.CENTER
+        }
+
+        val description = TextView(this).apply {
+            text = "Confirm your identity to continue"
+            setTextColor(muted)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            gravity = Gravity.CENTER
+        }
+
+        val status = TextView(this).apply {
+            text = "Use fingerprint, face or device PIN"
+            setTextColor(muted)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            gravity = Gravity.CENTER
+        }
+        biometricLockStatus = status
+
+        val unlock = TextView(this).apply {
+            text = "Unlock IGseek"
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setPadding(pad, pad / 2, pad, pad / 2)
+            setBackgroundColor(accent)
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { promptBiometricUnlock() }
+        }
+
+        fun spacer(heightDp: Float): View = View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                TypedValue.applyDimension(
+                    TypedValue.COMPLEX_UNIT_DIP, heightDp, resources.displayMetrics
+                ).toInt()
+            )
+        }
+
+        column.addView(title)
+        column.addView(spacer(10f))
+        column.addView(subtitle)
+        column.addView(spacer(6f))
+        column.addView(description)
+        column.addView(spacer(18f))
+        column.addView(status)
+        column.addView(spacer(18f))
+        column.addView(unlock, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ))
+
+        return FrameLayout(this).apply {
+            setBackgroundColor(bg)
+            isClickable = true
+            isFocusable = true
+            addView(column, FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            ))
+        }
+    }
+
+    private fun showBiometricLock() {
+        if (!isBiometricLockEnabled()) {
+            biometricUnlocked = true
+            return
+        }
+        if (!canAuthenticateBiometrics()) {
+            disableUnavailableBiometricLock()
+            return
+        }
+        biometricUnlocked = false
+        if (biometricLockOverlay == null) {
+            val overlay = buildBiometricLockOverlay()
+            biometricLockOverlay = overlay
+            rootLayout.addView(overlay, FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            ))
+        }
+        promptBiometricUnlock()
+    }
+
+    private fun promptBiometricUnlock() {
+        if (biometricPromptActive || biometricLockOverlay == null) return
+        if (!isBiometricLockEnabled() || !canAuthenticateBiometrics()) {
+            disableUnavailableBiometricLock()
+            dismissBiometricLock()
+            return
+        }
+
+        biometricPromptActive = true
+        biometricLockStatus?.text = "Waiting for biometric confirmation…"
+
+        val prompt = BiometricPrompt(
+            this,
+            ContextCompat.getMainExecutor(this),
+            object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                    biometricPromptActive = false
+                    biometricUnlocked = true
+                    shouldRequireUnlockOnResume = false
+                    dismissBiometricLock()
+                }
+
+                override fun onAuthenticationFailed() {
+                    biometricLockStatus?.text = "Not recognized. Try again."
+                }
+
+                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                    biometricPromptActive = false
+                    biometricLockStatus?.text = "$errString · Tap Unlock IGseek to retry"
+                }
+            }
+        )
+
+        val promptInfo = BiometricPrompt.PromptInfo.Builder()
+            .setTitle("Unlock IGseek")
+            .setSubtitle("Confirm your identity to continue")
+            .setAllowedAuthenticators(biometricAuthenticators())
+            .build()
+
+        try {
+            prompt.authenticate(promptInfo)
+        } catch (_: Exception) {
+            biometricPromptActive = false
+            biometricLockStatus?.text = "Biometric unlock unavailable. Tap to retry."
+        }
+    }
+
+    private fun dismissBiometricLock() {
+        val overlay = biometricLockOverlay ?: return
+        biometricLockOverlay = null
+        biometricLockStatus = null
+        overlay.animate()
+            .alpha(0f)
+            .setDuration(140L)
+            .withEndAction {
+                try {
+                    rootLayout.removeView(overlay)
+                } catch (_: Exception) {
+                }
+            }
+            .start()
+    }
 
     private inner class NativeStorageBridge(context: Context) {
         private val prefs = context.applicationContext.getSharedPreferences(
@@ -60,6 +263,10 @@ class MainActivity : AppCompatActivity() {
         }
 
         /** Tells the web build that it is running inside the APK (native shell mode). */
+        @JavascriptInterface
+        fun canUseBiometrics(): Boolean =
+            this@MainActivity.canAuthenticateBiometrics()
+
         @JavascriptInterface
         fun getRuntime(): String = "apk"
 
@@ -515,6 +722,17 @@ class MainActivity : AppCompatActivity() {
         webView.loadUrl(targetUrl)
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (!initialResumeHandled) {
+            initialResumeHandled = true
+            if (isBiometricLockEnabled()) showBiometricLock() else biometricUnlocked = true
+        } else if (shouldRequireUnlockOnResume) {
+            shouldRequireUnlockOnResume = false
+            if (isBiometricLockEnabled()) showBiometricLock() else biometricUnlocked = true
+        }
+    }
+
     override fun onPause() {
         super.onPause()
         try {
@@ -524,6 +742,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onStop() {
+        if (
+            biometricUnlocked &&
+            isBiometricLockEnabled() &&
+            !biometricPromptActive &&
+            biometricLockOverlay == null
+        ) {
+            shouldRequireUnlockOnResume = true
+        }
         super.onStop()
         try {
             CookieManager.getInstance().flush()
@@ -552,9 +778,14 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         const val EXTRA_TARGET_URL = "igseek.target_url"
+        private const val BIOMETRIC_LOCK_KEY = "igseek:apk:biometricLock"
     }
 
     override fun onBackPressed() {
+        if (biometricLockOverlay != null) {
+            promptBiometricUnlock()
+            return
+        }
         val popup = activePopupDialog
         val popupWv = activePopupWebView
         if (popup != null && popup.isShowing) {
