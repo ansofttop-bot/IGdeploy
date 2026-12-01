@@ -17,7 +17,7 @@ type PreferenceKey = "compactDensity" | "welcomeCards" | "haptics" | "bottomDock
 
 const readPreference = (key: PreferenceKey, fallback: boolean) => {
   try {
-    const raw = window.localStorage.getItem(\`igseek:apk:\${key}\`);
+    const raw = window.localStorage.getItem(`igseek:apk:${key}`);
     return raw === null ? fallback : raw === "1";
   } catch { return fallback; }
 };
@@ -32,7 +32,7 @@ function PreferenceSwitch({ title, subtitle, checked, onChange }: {
         <p className="mt-0.5 text-[11px] leading-[1.4] text-muted-foreground">{subtitle}</p>
       </div>
       <button type="button" role="switch" aria-checked={checked} onClick={() => onChange(!checked)}
-        className={\`apk-settings-switch \${checked ? "is-on" : ""}\`} aria-label={title}>
+        className={`apk-settings-switch ${checked ? "is-on" : ""}`} aria-label={title}>
         <span />
       </button>
     </div>
@@ -45,7 +45,7 @@ function ThemePreview({ mode, selected, onClick, title }: {
   const dark = mode === "dark";
   return (
     <button type="button" onClick={onClick} aria-pressed={selected}
-      className={\`apk-theme-preview \${dark ? "is-dark" : "is-light"} \${selected ? "is-selected" : ""}\`}>
+      className={`apk-theme-preview ${dark ? "is-dark" : "is-light"} ${selected ? "is-selected" : ""}`}>
       <span className="apk-theme-preview-window">
         <span className="apk-theme-preview-top"><i /><b /></span>
         <span className="apk-theme-preview-lines"><i /><i /><i /></span>
@@ -101,7 +101,7 @@ export function ApkSettingsScreen({
 
   const updatePreference = (key: PreferenceKey, value: boolean) => {
     try {
-      window.localStorage.setItem(\`igseek:apk:\${key}\`, value ? "1" : "0");
+      window.localStorage.setItem(`igseek:apk:${key}`, value ? "1" : "0");
       window.dispatchEvent(new CustomEvent("igseek:apk-preferences-changed", { detail: { key, value } }));
     } catch {}
     if (key === "compactDensity") setCompactDensity(value);
@@ -147,7 +147,7 @@ export function ApkSettingsScreen({
               <div className="min-w-0 flex-1">
                 <div className="apk-settings-account-name">{user.name || "IGseek"}</div>
                 <div className="apk-settings-account-email">{user.email || (isEn ? "Guest account" : "Гостевой аккаунт")}</div>
-                <div className={\`apk-settings-sync \${sync.status === "synced" ? "is-synced" : ""}\`}>
+                <div className={`apk-settings-sync ${sync.status === "synced" ? "is-synced" : ""}`}>
                   <Cloud className="h-3.5 w-3.5" /><span>{syncLabel}</span>
                 </div>
                 {sync.error && <p className="mt-1 text-[10px] text-red-500">{sync.error}</p>}
@@ -155,7 +155,7 @@ export function ApkSettingsScreen({
               {!isGuest && (
                 <button type="button" onClick={onSync} disabled={sync.status === "syncing"}
                   className="apk-settings-icon-action" title={isEn ? "Sync now" : "Синхронизировать"}>
-                  <RefreshCw className={\`h-4 w-4 \${sync.status === "syncing" ? "animate-spin" : ""}\`} />
+                  <RefreshCw className={`h-4 w-4 ${sync.status === "syncing" ? "animate-spin" : ""}`} />
                 </button>
               )}
             </div>
@@ -169,10 +169,10 @@ export function ApkSettingsScreen({
               <button type="button" onClick={onSignOut} className="apk-settings-secondary">
                 <LogOut className="h-4 w-4" />{t("Sign out")}
               </button>
-              <button type="button" onClick={onOpenPro} className={\`apk-settings-pro \${isPro ? "is-active" : ""}\`}>
+              <button type="button" onClick={onOpenPro} className={`apk-settings-pro ${isPro ? "is-active" : ""}`}>
                 <Crown className="h-4 w-4" />
                 {isPro
-                  ? (subscription.daysLeft && subscription.daysLeft > 3650 ? "IGseek Pro ∞" : \`IGseek Pro · \${subscription.daysLeft ?? 0}d\`)
+                  ? (subscription.daysLeft && subscription.daysLeft > 3650 ? "IGseek Pro ∞" : `IGseek Pro · ${subscription.daysLeft ?? 0}d`)
                   : "IGseek Pro"}
               </button>
             </div>
@@ -182,7 +182,7 @@ export function ApkSettingsScreen({
         <section className="apk-settings-section">
           <div className="apk-settings-section-heading">
             <h2>{isEn ? "Appearance" : "Оформление"}</h2>
-            <span>{isDark ? (isEn ? \`Dark · \${accent}\` : \`Тёмная · \${accent}\`) : (isEn ? "Light · Monochrome" : "Светлая · Монохром")}</span>
+            <span>{isDark ? (isEn ? `Dark · ${accent}` : `Тёмная · ${accent}`) : (isEn ? "Light · Monochrome" : "Светлая · Монохром")}</span>
           </div>
           <div className="apk-settings-card">
             <div className="apk-theme-grid">
@@ -200,8 +200,8 @@ export function ApkSettingsScreen({
                     return (
                       <button key={preset.id} type="button" disabled={locked}
                         onClick={() => onAccentChange(preset.id)}
-                        className={\`apk-settings-accent \${selected ? "is-selected" : ""} \${locked ? "is-locked" : ""}\`}
-                        aria-pressed={selected} title={locked ? \`\${t(preset.name)} · Pro\` : t(preset.name)}>
+                        className={`apk-settings-accent ${selected ? "is-selected" : ""} ${locked ? "is-locked" : ""}`}
+                        aria-pressed={selected} title={locked ? `${t(preset.name)} · Pro` : t(preset.name)}>
                         <i style={{ background: preset.swatch }} />
                         <span>{t(preset.name)}</span>
                         {selected && <Check className="h-3.5 w-3.5" />}
@@ -215,8 +215,8 @@ export function ApkSettingsScreen({
               <div className="apk-settings-monochrome-note">
                 <i />
                 <span>{isEn
-                  ? \`Light theme uses pure monochrome black. Your dark accent (\${accent}) is saved.\`
-                  : \`Светлая тема использует чёрный акцент. Тёмный цвет (\${accent}) сохранён.\`}</span>
+                  ? `Light theme uses pure monochrome black. Your dark accent (${accent}) is saved.`
+                  : `Светлая тема использует чёрный акцент. Тёмный цвет (${accent}) сохранён.`}</span>
               </div>
             )}
             <div className="apk-settings-language">
@@ -262,7 +262,7 @@ export function ApkSettingsScreen({
                 { id: "f1", name: "IGseek Flash", hint: isEn ? "Reasoning" : "Анализ" },
               ].map((item) => (
                 <button key={item.id} type="button" onClick={() => onModelChange(item.id as ModelId)}
-                  aria-pressed={model === item.id} className={\`apk-settings-model \${model === item.id ? "is-selected" : ""}\`}>
+                  aria-pressed={model === item.id} className={`apk-settings-model ${model === item.id ? "is-selected" : ""}`}>
                   <span>{item.name}</span><small>{item.hint}</small>
                   {model === item.id && <Check className="h-3.5 w-3.5" />}
                 </button>
@@ -279,7 +279,7 @@ export function ApkSettingsScreen({
                 { id: "creative", label: isEn ? "Creative" : "Креативный" },
               ].map((item) => (
                 <button type="button" key={item.id} onClick={() => onAgentChange(item.id)}
-                  aria-pressed={agent === item.id} className={\`apk-settings-agent \${agent === item.id ? "is-selected" : ""}\`}>
+                  aria-pressed={agent === item.id} className={`apk-settings-agent ${agent === item.id ? "is-selected" : ""}`}>
                   {item.label}
                 </button>
               ))}
