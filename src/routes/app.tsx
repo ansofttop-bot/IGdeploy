@@ -586,10 +586,43 @@ function Index() {
    *             from the old native screens is invisible for the user.
    */
   const apkRuntime = isApkRuntime();
+  const [apkDockEnabled, setApkDockEnabled] = useState(() => {
+    try { return window.localStorage.getItem("igseek:apk:bottomDock") !== "0"; } catch { return true; }
+  });
 
   useEffect(() => {
     applyAppRuntime();
+    const applySavedLayout = () => {
+      try {
+        document.documentElement.classList.toggle("apk-compact-messages", window.localStorage.getItem("igseek:apk:compactDensity") === "1");
+        setApkDockEnabled(window.localStorage.getItem("igseek:apk:bottomDock") !== "0");
+      } catch {}
+    };
+    const onPreferenceChange = (event: Event) => {
+      const detail = (event as CustomEvent<{ key?: string; value?: boolean }>).detail;
+      if (detail?.key === "bottomDock") setApkDockEnabled(Boolean(detail.value));
+      if (detail?.key === "compactDensity") document.documentElement.classList.toggle("apk-compact-messages", Boolean(detail.value));
+    };
+    applySavedLayout();
+    window.addEventListener("igseek:apk-preferences-changed", onPreferenceChange);
+    return () => window.removeEventListener("igseek:apk-preferences-changed", onPreferenceChange);
   }, []);
+
+  useEffect(() => {
+    if (!apkRuntime) return;
+    const onTap = (event: Event) => {
+      const target = event.target as HTMLElement | null;
+      if (!target?.closest("button, a, [role=button], [role=switch]")) return;
+      try {
+        if (window.localStorage.getItem("igseek:apk:haptics") === "1") {
+          const vibration = (navigator as Navigator & { vibrate?: (pattern: number | number[]) => boolean }).vibrate;
+          vibration?.call(navigator, 8);
+        }
+      } catch {}
+    };
+    document.addEventListener("pointerup", onTap, true);
+    return () => document.removeEventListener("pointerup", onTap, true);
+  }, [apkRuntime]);
 
   useEffect(() => {
     // Tell the native wrapper that the first frame is painted so it can fade its
@@ -3923,7 +3956,7 @@ function Index() {
         <div
           ref={scrollContainerRef}
           className={`relative z-10 flex-1 min-h-0 scroll-smooth overscroll-contain ${tab === "engine" ? "overflow-hidden flex flex-col" : "overflow-y-auto"} ${
-            apkRuntime && user && tab !== "chat" && tab !== "engine" ? "apk-with-dock" : ""
+            apkRuntime && apkDockEnabled && user && tab !== "chat" && tab !== "engine" ? "apk-with-dock" : ""
           }`}
           onScroll={(e) => {
             const el = e.currentTarget;
@@ -4708,7 +4741,7 @@ function Index() {
         )}
 
         {/* APK runtime only: native IGseek dock (Chat / Flow / Library / Engine / More). */}
-        {apkRuntime && user && tab !== "chat" && (
+        {apkRuntime && apkDockEnabled && user && tab !== "chat" && (
           <ApkDock
             activeTab={tab}
             lang={lang}
