@@ -464,7 +464,7 @@ private fun IGseekSidebarDrawer(
                             modifier = Modifier.weight(1f)
                         )
                         Icon(
-                            imageVector = LucideIcons.Pencil,
+                            imageVector = LucideIcons.SquarePen,
                             contentDescription = if (isEn) "Rename chat" else "Переименовать чат",
                             tint = palette.textMuted.copy(alpha = 0.75f),
                             modifier = Modifier
