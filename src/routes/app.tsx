@@ -4470,7 +4470,12 @@ function Index() {
                     else if (isLocked) { e.target.blur(); setProfileOpen(true); }
                   }}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter" && !e.shiftKey) {
+                    // On touch keyboards Enter is the only practical way to insert a
+                    // paragraph. Keep Enter-to-send only for desktop keyboards.
+                    const isTouchKeyboard =
+                      typeof navigator !== "undefined" &&
+                      (navigator.maxTouchPoints > 0 || window.matchMedia?.("(pointer: coarse)")?.matches);
+                    if (e.key === "Enter" && !e.shiftKey && !isTouchKeyboard) {
                       e.preventDefault();
                       if (!isAuthed) { setAuthOpen(true); return; }
                       if (isLocked) { setProfileOpen(true); return; }
@@ -5363,7 +5368,10 @@ function ChatView({
               onChange={(e) => setInput(e.target.value)}
               onInput={syncHeroComposerHeight}
               onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey) {
+                const isTouchKeyboard =
+                  typeof navigator !== "undefined" &&
+                  (navigator.maxTouchPoints > 0 || window.matchMedia?.("(pointer: coarse)")?.matches);
+                if (e.key === "Enter" && !e.shiftKey && !isTouchKeyboard) {
                   e.preventDefault();
                   if (!isSending) submit(input);
                 }
