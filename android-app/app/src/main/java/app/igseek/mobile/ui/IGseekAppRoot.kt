@@ -237,6 +237,8 @@ private fun IGseekSidebarDrawer(
     var searchQuery by remember { mutableStateOf("") }
     var showNewProjectDialog by remember { mutableStateOf(false) }
     var newProjectName by remember { mutableStateOf("") }
+    var renameChatTarget by remember { mutableStateOf<app.igseek.mobile.data.models.ChatThread?>(null) }
+    var renameChatTitle by remember { mutableStateOf("") }
 
     val filteredChats = remember(state.chats, state.activeProjectId, searchQuery) {
         state.chats.filter { chat ->
@@ -461,6 +463,18 @@ private fun IGseekSidebarDrawer(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
+                        Icon(
+                            imageVector = LucideIcons.Pencil,
+                            contentDescription = if (isEn) "Rename chat" else "Переименовать чат",
+                            tint = palette.textMuted.copy(alpha = 0.75f),
+                            modifier = Modifier
+                                .size(17.dp)
+                                .clickable {
+                                    renameChatTarget = chat
+                                    renameChatTitle = chat.title
+                                }
+                        )
+                        Spacer(Modifier.width(8.dp))
                         Icon(
                             imageVector = if (chat.isSaved) LucideIcons.BookmarkFilled else LucideIcons.Bookmark,
                             contentDescription = "Save",
@@ -911,6 +925,34 @@ private fun SidebarNavRow(
                 color = if (selected) palette.brand else palette.textMuted
             )
         }
+    }
+    if (renameChatTarget != null) {
+        AlertDialog(
+            onDismissRequest = { renameChatTarget = null },
+            title = { Text(if (isEn) "Rename chat" else "Переименовать чат") },
+            text = {
+                OutlinedTextField(
+                    value = renameChatTitle,
+                    onValueChange = { renameChatTitle = it.take(120) },
+                    singleLine = true,
+                    label = { Text(if (isEn) "Chat name" else "Название чата") }
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    renameChatTarget?.let { viewModel.renameChat(it.id, renameChatTitle) }
+                    renameChatTarget = null
+                }) { Text(if (isEn) "Save" else "Сохранить") }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameChatTarget = null }) {
+                    Text(if (isEn) "Cancel" else "Отмена")
+                }
+            },
+            containerColor = palette.sidebarBg,
+            titleContentColor = palette.textPrimary,
+            textContentColor = palette.textSecondary
+        )
     }
 }
 
