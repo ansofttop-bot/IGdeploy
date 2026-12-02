@@ -815,7 +815,7 @@ class FirestoreSyncClient(private val client: OkHttpClient) {
         )
     }
 
-    suspend fun fetchAllUserMessages(session: AuthSession, limit: Int = 300): Map<String, List<ChatMessageItem>> = withContext(Dispatchers.IO) {
+    suspend fun fetchAllUserMessages(session: AuthSession, limit: Int = 2000): Map<String, List<ChatMessageItem>> = withContext(Dispatchers.IO) {
         if (!canSync(session)) return@withContext emptyMap()
         val all = runUserCollectionQuery(session, "chat_messages", limit)
         all.mapNotNull { (id, f) -> parseRemoteMessage(id, f) }
