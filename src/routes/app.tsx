@@ -2121,15 +2121,28 @@ function Index() {
   };
 
   const renameChat = async (chatId: string, title: string) => {
-    const clean = title.trim().slice(0, 120) || "Untitled";
-    setChats((prev) => prev.map((c) => (c.id === chatId ? { ...c, title: clean } : c)));
-    if (isGuest) {
-      const store = readGuestStore();
-      store.chats = store.chats.map((c) => (c.id === chatId ? { ...c, title: clean } : c));
-      writeGuestStore(store);
-      return;
+    const clean = title.trim().slice(0, 120);
+    if (!clean) {
+      toast.error(t("Chat name cannot be empty"));
+      return false;
     }
-    await supabase.from("chats").update({ title: clean }).eq("id", chatId);
+    const previous = chats.find((c) => c.id === chatId)?.title || "";
+    const now = new Date().toISOString();
+    setChats((prev) => prev.map((c) => (c.id === chatId ? { ...c, title: clean, updated_at: now } : c)));
+    if (isGuest || user?.id === GUEST_ID) {
+      const store = readGuestStore();
+      store.chats = store.chats.map((c) => (c.id === chatId ? { ...c, title: clean, updated_at: now } : c));
+      writeGuestStore(store);
+      return true;
+    }
+    const { error } = await supabase.from("chats").update({ title: clean, updated_at: now }).eq("id", chatId);
+    if (error) {
+      setChats((prev) => prev.map((c) => (c.id === chatId ? { ...c, title: previous } : c)));
+      toast.error(t("Could not save chat name"));
+      return false;
+    }
+    toast.success(t("Chat renamed"));
+    return true;
   };
 
   const runAssistantTurn = async (
