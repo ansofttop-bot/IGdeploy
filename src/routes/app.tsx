@@ -5569,23 +5569,23 @@ function ChatView({
         />
 
         {(!nativeLayout || showWelcomeCards) && (
-        <div className="apk-native-suggestions mt-5 sm:mt-6 grid grid-cols-1 sm:grid-cols-2 gap-2 w-full max-w-xl">
+        <div className="apk-native-suggestions mt-4 sm:mt-5 grid grid-cols-1 sm:grid-cols-2 gap-2 w-full max-w-xl">
           {welcomeChips.map((chip, idx) => (
             <button
               key={idx + chip.label}
               type="button"
               onClick={() => submit(t(chip.prompt))}
-              className="apk-native-prompt w-full min-w-0 min-h-[104px] rounded-2xl border border-zinc-200/80 dark:border-white/[0.08] bg-white/90 hover:bg-zinc-50 dark:bg-[#151518] dark:hover:bg-[#1b1b20] px-3.5 py-3 flex flex-col items-start gap-2.5 transition-colors active:scale-[0.99] group cursor-pointer text-left"
+              className="apk-native-prompt w-full min-w-0 min-h-0 h-12 rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-white/90 hover:bg-zinc-50 dark:bg-[#151518] dark:hover:bg-[#1b1b20] px-3 flex flex-row items-center gap-2.5 transition-colors active:scale-[0.99] group cursor-pointer text-left"
             >
-              <span className={`flex h-8 w-8 items-center justify-center rounded-xl shrink-0 ${chip.color}`}>
+              <span className={`flex h-7 w-7 items-center justify-center rounded-lg shrink-0 ${chip.color}`}>
                 <chip.icon className="h-3.5 w-3.5" />
               </span>
               <span className="min-w-0 flex-1 text-left">
-                <span className="block line-clamp-2 text-[13px] leading-snug font-semibold text-zinc-800 dark:text-zinc-200">
+                <span className="block truncate text-[12px] leading-tight font-medium text-zinc-800 dark:text-zinc-200">
                   {t(chip.label)}
                 </span>
                 {chip.hint && (
-                  <span className="mt-1 block line-clamp-2 text-[11px] leading-[1.4] text-zinc-500 dark:text-zinc-400">
+                  <span className="mt-0.5 block truncate text-[10px] leading-tight text-zinc-500 dark:text-zinc-400">
                     {t(chip.hint)}
                   </span>
                 )}
