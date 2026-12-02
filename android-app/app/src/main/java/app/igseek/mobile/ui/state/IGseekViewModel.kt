@@ -1008,6 +1008,69 @@ class IGseekViewModel(application: Application) : AndroidViewModel(application) 
         _state.update { it.copy(draftInput = text) }
     }
 
+    /** Rewind this chat to an edited user prompt and generate a fresh assistant reply. */
+    fun editMessage(messageId: String, updatedText: String) {
+        val st = _state.value
+        val text = updatedText.trim()
+        if (st.isStreaming || text.isBlank() || st.activeChatId.isBlank()) return
+
+        val current = store.listMessages(st.activeChatId)
+        val index = current.indexOfFirst { it.id == messageId && it.role == "user" }
+        if (index < 0) return
+        val original = current[index]
+        if (original.content.trim() == text) return
+
+        val edited = original.copy(content = text, isQueuedOffline = false, isError = false)
+        val removed = current.drop(index + 1)
+        removed.forEach { store.deleteMessage(it.id) }
+        store.upsertMessage(edited)
+        val history = current.take(index) + edited
+
+        _state.update {
+            it.copy(messages = history, draftInput = "", pendingAttachments = emptyList(), pendingImage = null)
+        }
+
+        viewModelScope.launch {
+            val session = getFreshSession()
+            if (session != null && session.isCloudSynced) {
+                removed.forEach { old -> runCatching { firestore.deleteChatMessage(session, old.id) } }
+                runCatching { firestore.syncMessage(session, edited, index) }
+            }
+        }
+
+        val chat = st.chats.firstOrNull { it.id == st.activeChatId }
+        if (chat != null) {
+            val updatedChat = chat.copy(
+                title = if (index == 0) text.replace("\\n", " ").take(44) else chat.title,
+                updatedAtMs = System.currentTimeMillis()
+            )
+            store.upsertChat(updatedChat)
+            viewModelScope.launch {
+                getFreshSession()?.let { session ->
+                    if (session.isCloudSynced) runCatching { firestore.syncChat(session, updatedChat) }
+                }
+            }
+        }
+
+        if (!st.isOnline) {
+            showToast(if (st.layoutPrefs.language == "en") "Edited prompt saved locally. Connect to regenerate the reply." else "Запрос изменён локально. Подключитесь к сети, чтобы получить новый ответ.")
+            return
+        }
+
+        executeChatStream(
+            chatId = st.activeChatId,
+            history = history,
+            model = st.selectedModel,
+            agent = st.selectedAgent,
+            webSearch = st.webSearchEnabled,
+            reasoning = st.reasoningEnabled,
+            councilMode = st.councilModeEnabled,
+            imageMode = false,
+            attachments = emptyList(),
+            idempotencyKey = UUID.randomUUID().toString()
+        )
+    }
+
     fun setModel(model: AiModelId) {
         _state.update { it.copy(selectedModel = model) }
     }
