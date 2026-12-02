@@ -713,3 +713,79 @@
   animation: igseek-photo-reveal 650ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
+
+
+/* IGseek interface refinement: solid, quiet surfaces and predictable control sizing. */
+:root {
+  --control-height: 2.35rem;
+}
+.glass-card,
+.glass-composer,
+.glass-composer:focus-within,
+.glass-button,
+.glass-button:hover,
+.glass-chip,
+.glass-chip:hover,
+.glass-sidebar-btn,
+.glass-sidebar-btn:hover {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+  box-shadow: none !important;
+  text-shadow: none !important;
+}
+.glass-card {
+  background: color-mix(in srgb, var(--color-card) 94%, transparent) !important;
+  border: 1px solid var(--color-border) !important;
+}
+.glass-composer,
+.glass-composer:focus-within {
+  background: var(--color-card) !important;
+  border: 1px solid var(--color-border) !important;
+}
+.glass-button,
+.glass-chip,
+.glass-sidebar-btn {
+  background: var(--color-surface) !important;
+  border: 1px solid var(--color-border) !important;
+  transition: background-color .16s ease, border-color .16s ease, color .16s ease !important;
+  transform: none !important;
+}
+.glass-button:hover,
+.glass-chip:hover,
+.glass-sidebar-btn:hover {
+  background: var(--color-accent) !important;
+  border-color: color-mix(in srgb, var(--brand) 35%, var(--color-border)) !important;
+  transform: none !important;
+}
+.glass-button-brand {
+  background: var(--brand) !important;
+  border: 1px solid color-mix(in srgb, var(--brand) 80%, #000) !important;
+  box-shadow: none !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+.glass-button-brand:hover { filter: brightness(1.06); transform: none !important; }
+button, [role="button"], .glass-chip, .glass-sidebar-btn {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+button {
+  line-height: 1.35;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+button svg { flex: 0 0 auto; }
+button > span, button > div { min-width: 0; }
+.igseek-chat-composer button {
+  min-height: 2.25rem;
+  padding-inline: .65rem;
+}
+.igseek-chat-composer [data-slot="button"] {
+  white-space: normal;
+}
+.prose {
+  overflow-wrap: anywhere;
+  word-break: normal;
+}
+.prose pre { white-space: pre; }
