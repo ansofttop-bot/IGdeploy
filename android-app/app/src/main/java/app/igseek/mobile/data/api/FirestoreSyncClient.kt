@@ -913,6 +913,11 @@ class FirestoreSyncClient(private val client: OkHttpClient) {
         return out
     }
 
+    suspend fun deleteChatMessage(session: AuthSession, messageId: String) = withContext(Dispatchers.IO) {
+        if (!canSync(session)) return@withContext
+        deleteDocument(session, "messages", messageId)
+    }
+
     suspend fun syncMessage(session: AuthSession, msg: ChatMessageItem, position: Int) = withContext(Dispatchers.IO) {
         if (!canSync(session)) return@withContext
         val iso = msToIso(msg.createdAtMs)
