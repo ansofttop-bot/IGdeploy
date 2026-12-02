@@ -128,7 +128,7 @@ export async function listSyncedDocs(
       user_id: `eq.${userId}`,
       collection: `eq.${collection}`,
       order: "updated_at.desc",
-      limit: "500",
+      limit: "10000",
     };
     if (opts?.docId) queryParams.doc_id = `eq.${opts.docId}`;
     if (opts?.chatId) queryParams.chat_id = `eq.${opts.chatId}`;
@@ -162,7 +162,7 @@ export async function listSyncedDocs(
         params.push(opts.chatId);
         queryText += ` AND chat_id = $${params.length}`;
       }
-      queryText += ` ORDER BY updated_at DESC LIMIT 500`;
+      queryText += ` ORDER BY updated_at DESC`;
       const { rows } = await pool.query(queryText, params);
       for (const r of rows) {
         const id = String(r.doc_id || "");
