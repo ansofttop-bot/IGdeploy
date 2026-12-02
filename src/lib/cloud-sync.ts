@@ -380,27 +380,49 @@ function subscribeDualOwnerCollection(
    *   are pushed to Firestore so other browsers / the Android app can see them;
    * - Firestore docs missing on the backup are mirrored there.
    */
-  const reconcile = () => {
-    if (reconciled || disposed || !serverIds || !isFirestoreLive()) return;
-    reconciled = true;
+  let reconcileInFlight = false;
+  const reconcile = async () => {
+    if (reconciled || reconcileInFlight || disposed || !serverIds || !isFirestoreLive()) return;
+    reconcileInFlight = true;
     const deletedIds = getDeletedDocIds(collectionName);
-    let pushedToFirestore = 0;
+    const pushTasks: Array<() => Promise<unknown>> = [];
     for (const [id, data] of fallbackMap.entries()) {
-      if (pushedToFirestore >= 25) break;
       if (snakeMap.has(id) || camelMap.has(id) || deletedIds.has(id) || !serverIds.has(id)) continue;
       if ((data.user_id || data.userId) !== uid) continue;
-      pushedToFirestore += 1;
       const { id: _omit, ...payload } = data;
-      void setDoc(doc(db, collectionName, id), payload, { merge: true }).catch((err) => {
-        if (isFirestoreQuotaError(err)) tripClientFirestoreQuota();
+      pushTasks.push(() => setDoc(doc(db, collectionName, id), payload, { merge: true }));
+    }
+    const mirrorTasks: Array<() => Promise<unknown>> = [];
+    for (const [id, data] of snakeMap.entries()) {
+      if (serverIds.has(id) || deletedIds.has(id)) continue;
+      mirrorTasks.push(async () => {
+        const ok = await syncDocToServerApi(collectionName, id, { id, ...data });
+        if (!ok) throw new Error("Cloud backup sync failed");
       });
     }
-    let mirrored = 0;
-    for (const [id, data] of snakeMap.entries()) {
-      if (mirrored >= 30) break;
-      if (serverIds.has(id)) continue;
-      mirrored += 1;
-      void syncDocToServerApi(collectionName, id, { id, ...data });
+    let failed = false;
+    try {
+      // Reconcile every document, not an arbitrary first 25/30. Small batches avoid
+      // flooding Firestore while ensuring large chat histories eventually converge.
+      for ( (const tasks of [pushTasks, mirrorTasks]) ) {
+        for (let i = 0; i < tasks.length; i += 20) {
+          const results = await Promise.allSettled(tasks.slice(i, i + 20).map((task) => task()));
+          for (const result of results) {
+            if (result.status === "rejected") {
+              failed = true;
+              if (isFirestoreQuotaError(result.reason)) tripClientFirestoreQuota();
+            }
+          }
+          if (disposed || isClientFirestoreQuotaExceeded()) {
+            failed = true;
+            break;
+          }
+        }
+        if (failed) break;
+      }
+      reconciled = !failed;
+    } finally {
+      reconcileInFlight = false;
     }
   };
 
