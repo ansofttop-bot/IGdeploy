@@ -1041,7 +1041,7 @@ class IGseekViewModel(application: Application) : AndroidViewModel(application) 
         val chat = st.chats.firstOrNull { it.id == st.activeChatId }
         if (chat != null) {
             val updatedChat = chat.copy(
-                title = if (index == 0) text.replace("\\n", " ").take(44) else chat.title,
+                title = if (index == 0) text.replace("\n", " ").take(44) else chat.title,
                 updatedAtMs = System.currentTimeMillis()
             )
             store.upsertChat(updatedChat)
