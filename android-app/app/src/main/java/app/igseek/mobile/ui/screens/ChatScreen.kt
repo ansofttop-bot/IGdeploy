@@ -55,6 +55,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -452,6 +455,7 @@ fun ChatScreen(
                         isPro = state.subscription.isPro,
                         pendingImage = state.pendingImage?.takeIf { it.messageId == msg.id },
                         isEn = isEn,
+                        onEdit = { text -> viewModel.editMessage(msg.id, text) },
                         onCopy = {
                             clipboard.setText(AnnotatedString(msg.content))
                             viewModel.showToast(if (isEn) "Copied" else "Скопировано")
@@ -910,12 +914,15 @@ private fun ChatMessageRow(
     onOpenUrl: (String) -> Unit,
     onConfirmCalendarEvent: (CalendarEventItem) -> Unit,
     onConfirmTaskEvent: (TaskEventItem) -> Unit,
-    onConfirmGmailEvent: (GmailEventItem) -> Unit
+    onConfirmGmailEvent: (GmailEventItem) -> Unit,
+    onEdit: (String) -> Unit
 ) {
     val palette = LocalIGseekPalette.current
     val haptic = LocalHapticFeedback.current
     val isUser = msg.role == "user"
     var showReasoning by remember(msg.id) { mutableStateOf(false) }
+    var showEditDialog by remember(msg.id) { mutableStateOf(false) }
+    var editedContent by remember(msg.id) { mutableStateOf(msg.content) }
 
     if (isUser) {
         Column(
@@ -951,6 +958,9 @@ private fun ChatMessageRow(
                         )
                     }
                 }
+            }
+            TextButton(onClick = { editedContent = msg.content; showEditDialog = true }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)) {
+                Text(if (isEn) "Edit message" else "Изменить", style = MaterialTheme.typography.labelSmall, color = palette.textMuted)
             }
         }
     } else {
@@ -1270,6 +1280,19 @@ private fun ChatMessageRow(
             }
         }
     }
+    if (isUser && showEditDialog) {
+        AlertDialog(
+            onDismissRequest = { showEditDialog = false },
+            title = { Text(if (isEn) "Edit message" else "Редактировать сообщение") },
+            text = { OutlinedTextField(value = editedContent, onValueChange = { editedContent = it }, modifier = Modifier.fillMaxWidth(), minLines = 3, maxLines = 8) },
+            confirmButton = { TextButton(enabled = editedContent.isNotBlank() && editedContent.trim() != msg.content.trim(), onClick = { onEdit(editedContent.trim()); showEditDialog = false }) { Text(if (isEn) "Save & regenerate" else "Сохранить и обновить ответ") } },
+            dismissButton = { TextButton(onClick = { showEditDialog = false }) { Text(if (isEn) "Cancel" else "Отмена") } },
+            containerColor = palette.sidebarBg,
+            titleContentColor = palette.textPrimary,
+            textContentColor = palette.textPrimary
+        )
+    }
+
 }
 
 /**
