@@ -1289,6 +1289,24 @@ class IGseekViewModel(application: Application) : AndroidViewModel(application) 
         showToast(if (updated.isBookmarked) "Сообщение сохранено" else "Удалено из сохранённых")
     }
 
+    fun renameChat(chatId: String, rawTitle: String) {
+        val title = rawTitle.trim().take(120)
+        if (title.isBlank()) {
+            showToast("Название чата не может быть пустым")
+            return
+        }
+        val chat = _state.value.chats.firstOrNull { it.id == chatId } ?: return
+        val updated = chat.copy(title = title, updatedAtMs = System.currentTimeMillis())
+        store.upsertChat(updated)
+        _state.update { it.copy(chats = store.listChats()) }
+        showToast("Название чата сохранено")
+        viewModelScope.launch {
+            val session = getFreshSession() ?: return@launch
+            runCatching { firestore.syncChat(session, updated) }
+                .onFailure { showToast("Не удалось синхронизировать название") }
+        }
+    }
+
     fun deleteChat(chatId: String) {
         store.deleteChat(chatId)
         var chats = store.listChats()
