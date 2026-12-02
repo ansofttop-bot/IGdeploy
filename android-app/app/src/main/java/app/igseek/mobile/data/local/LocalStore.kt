@@ -420,6 +420,14 @@ class LocalStore(context: Context) : SQLiteOpenHelper(context, "igseek_mobile.db
         return out
     }
 
+    fun renameChat(chatId: String, title: String, updatedAtMs: Long = System.currentTimeMillis()) {
+        val values = ContentValues().apply {
+            put("title", title.take(120))
+            put("updated_at_ms", updatedAtMs)
+        }
+        writableDatabase.update("chats", values, "id = ?", arrayOf(chatId))
+    }
+
     fun deleteChat(chatId: String) {
         writableDatabase.delete("messages", "chat_id = ?", arrayOf(chatId))
         writableDatabase.delete("outbox", "chat_id = ?", arrayOf(chatId))
