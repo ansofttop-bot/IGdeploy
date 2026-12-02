@@ -645,6 +645,35 @@ private fun IGseekSidebarDrawer(
         }
     }
 
+    if (renameChatTarget != null) {
+        AlertDialog(
+            onDismissRequest = { renameChatTarget = null },
+            title = { Text(if (isEn) "Rename chat" else "Переименовать чат") },
+            text = {
+                OutlinedTextField(
+                    value = renameChatTitle,
+                    onValueChange = { renameChatTitle = it.take(120) },
+                    singleLine = true,
+                    label = { Text(if (isEn) "Chat name" else "Название чата") }
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    renameChatTarget?.let { viewModel.renameChat(it.id, renameChatTitle) }
+                    renameChatTarget = null
+                }) { Text(if (isEn) "Save" else "Сохранить") }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameChatTarget = null }) {
+                    Text(if (isEn) "Cancel" else "Отмена")
+                }
+            },
+            containerColor = palette.sidebarBg,
+            titleContentColor = palette.textPrimary,
+            textContentColor = palette.textSecondary
+        )
+    }
+
     if (showNewProjectDialog) {
         AlertDialog(
             onDismissRequest = { showNewProjectDialog = false },
@@ -925,34 +954,6 @@ private fun SidebarNavRow(
                 color = if (selected) palette.brand else palette.textMuted
             )
         }
-    }
-    if (renameChatTarget != null) {
-        AlertDialog(
-            onDismissRequest = { renameChatTarget = null },
-            title = { Text(if (isEn) "Rename chat" else "Переименовать чат") },
-            text = {
-                OutlinedTextField(
-                    value = renameChatTitle,
-                    onValueChange = { renameChatTitle = it.take(120) },
-                    singleLine = true,
-                    label = { Text(if (isEn) "Chat name" else "Название чата") }
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    renameChatTarget?.let { viewModel.renameChat(it.id, renameChatTitle) }
-                    renameChatTarget = null
-                }) { Text(if (isEn) "Save" else "Сохранить") }
-            },
-            dismissButton = {
-                TextButton(onClick = { renameChatTarget = null }) {
-                    Text(if (isEn) "Cancel" else "Отмена")
-                }
-            },
-            containerColor = palette.sidebarBg,
-            titleContentColor = palette.textPrimary,
-            textContentColor = palette.textSecondary
-        )
     }
 }
 
