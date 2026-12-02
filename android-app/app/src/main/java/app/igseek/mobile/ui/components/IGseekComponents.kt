@@ -661,7 +661,7 @@ fun IGseekGlassCard(
     Surface(
         modifier = modifier,
         shape = shape,
-        color = if (highlighted) palette.brandSoft else palette.surfaceBg,
+        color = if (highlighted) palette.brandSoft else palette.surfaceElevated,
         border = BorderStroke(
             width = 1.dp,
             color = if (highlighted) palette.brandBorder else palette.glassBorder
