@@ -661,7 +661,7 @@ fun IGseekGlassCard(
     Surface(
         modifier = modifier,
         shape = shape,
-        color = if (highlighted) palette.brandSoft else palette.glassBg,
+        color = if (highlighted) palette.brandSoft else palette.surfaceBg,
         border = BorderStroke(
             width = 1.dp,
             color = if (highlighted) palette.brandBorder else palette.glassBorder
@@ -711,7 +711,8 @@ fun IGseekGlassChip(
                 text = label,
                 style = MaterialTheme.typography.labelMedium,
                 color = activeText,
-                maxLines = 1
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }
