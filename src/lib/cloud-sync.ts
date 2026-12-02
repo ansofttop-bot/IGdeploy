@@ -404,7 +404,7 @@ function subscribeDualOwnerCollection(
     try {
       // Reconcile every document, not an arbitrary first 25/30. Small batches avoid
       // flooding Firestore while ensuring large chat histories eventually converge.
-      for ( (const tasks of [pushTasks, mirrorTasks]) ) {
+      for (const tasks of [pushTasks, mirrorTasks]) {
         for (let i = 0; i < tasks.length; i += 20) {
           const results = await Promise.allSettled(tasks.slice(i, i + 20).map((task) => task()));
           for (const result of results) {
