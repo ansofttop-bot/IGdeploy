@@ -1030,45 +1030,39 @@ class IGseekViewModel(application: Application) : AndroidViewModel(application) 
             it.copy(messages = history, draftInput = "", pendingAttachments = emptyList(), pendingImage = null)
         }
 
-        viewModelScope.launch {
-            val session = getFreshSession()
-            if (session != null && session.isCloudSynced) {
-                removed.forEach { old -> runCatching { firestore.deleteChatMessage(session, old.id) } }
-                runCatching { firestore.syncMessage(session, edited, index) }
-            }
-        }
-
         val chat = st.chats.firstOrNull { it.id == st.activeChatId }
-        if (chat != null) {
-            val updatedChat = chat.copy(
-                title = if (index == 0) text.replace("\n", " ").take(44) else chat.title,
-                updatedAtMs = System.currentTimeMillis()
-            )
-            store.upsertChat(updatedChat)
-            viewModelScope.launch {
-                getFreshSession()?.let { session ->
-                    if (session.isCloudSynced) runCatching { firestore.syncChat(session, updatedChat) }
-                }
-            }
-        }
+        val updatedChat = chat?.copy(
+            title = if (index == 0) text.replace("\n", " ").take(44) else chat.title,
+            updatedAtMs = System.currentTimeMillis()
+        )
+        if (updatedChat != null) store.upsertChat(updatedChat)
 
         if (!st.isOnline) {
             showToast(if (st.layoutPrefs.language == "en") "Edited prompt saved locally. Connect to regenerate the reply." else "Запрос изменён локально. Подключитесь к сети, чтобы получить новый ответ.")
             return
         }
 
-        executeChatStream(
-            chatId = st.activeChatId,
-            history = history,
-            model = st.selectedModel,
-            agent = st.selectedAgent,
-            webSearch = st.webSearchEnabled,
-            reasoning = st.reasoningEnabled,
-            councilMode = st.councilModeEnabled,
-            imageMode = false,
-            attachments = emptyList(),
-            idempotencyKey = UUID.randomUUID().toString()
-        )
+        // Finish cloud rewind before starting generation, so old replies cannot race back into sync.
+        viewModelScope.launch {
+            val session = getFreshSession()
+            if (session != null && session.isCloudSynced) {
+                removed.forEach { old -> runCatching { firestore.deleteChatMessage(session, old.id) } }
+                runCatching { firestore.syncMessage(session, edited, index) }
+                if (updatedChat != null) runCatching { firestore.syncChat(session, updatedChat) }
+            }
+            executeChatStream(
+                chatId = st.activeChatId,
+                history = history,
+                model = st.selectedModel,
+                agent = st.selectedAgent,
+                webSearch = st.webSearchEnabled,
+                reasoning = st.reasoningEnabled,
+                councilMode = st.councilModeEnabled,
+                imageMode = false,
+                attachments = emptyList(),
+                idempotencyKey = UUID.randomUUID().toString()
+            )
+        }
     }
 
     fun setModel(model: AiModelId) {
