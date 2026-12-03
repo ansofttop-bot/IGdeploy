@@ -1,7 +1,11 @@
 /* ============================================================================
    IGseek Visual System: ShaderGradient Backdrop + Liquid Glass UI + Liquid Metal Logo
    Works across both Desktop and Mobile, in both Light and Dark themes.
-   Original implementation (no upstream code copied).
+
+   Stage 2: the backdrop is now the real @shadergradient/react renderer on
+   @react-three/fiber (see src/components/visuals/ShaderGradientBackdrop.tsx),
+   and Chromium desktop gets true glass refraction through the SVG displacement
+   filter declared in LiquidGlassDefs.tsx. No upstream shaders or code copied.
    ============================================================================ */
 
 .igseek-visual-shell {
@@ -304,6 +308,43 @@
   to { background-position: 100% 70%; transform: scale(1.06); }
 }
 
+/* ==================== Real Glass Refraction (Chromium desktop) ==================== */
+
+/* liquid-glass-js models glass as refraction + rim light + tint + blur on the
+   backdrop. Chromium can run the refraction part natively by piping an SVG
+   feDisplacementMap filter into backdrop-filter — no page snapshots, no extra
+   WebGL contexts. JS (LiquidGlassDefs) opts in via html[data-lg-refract='on']
+   only for Chromium, desktop-grade pointers, allowed motion and non-APK runtimes;
+   everyone else keeps the plain blur/saturate layers above. */
+
+html[data-lg-refract='on'] .igseek-visual-shell :is(
+  .glass-card,
+  .glass-composer,
+  .igseek-chat-composer,
+  nav,
+  aside,
+  main > header,
+  .apk-dock-panel,
+  .apk-tools-menu-content
+) {
+  -webkit-backdrop-filter: url(#igseek-liquid-glass-refract) blur(18px) saturate(185%) !important;
+  backdrop-filter: url(#igseek-liquid-glass-refract) blur(18px) saturate(185%) !important;
+}
+
+html.dark[data-lg-refract='on'] .igseek-visual-shell :is(
+  .glass-card,
+  .glass-composer,
+  .igseek-chat-composer,
+  nav,
+  aside,
+  main > header,
+  .apk-dock-panel,
+  .apk-tools-menu-content
+) {
+  -webkit-backdrop-filter: url(#igseek-liquid-glass-refract) blur(20px) saturate(190%) !important;
+  backdrop-filter: url(#igseek-liquid-glass-refract) blur(20px) saturate(190%) !important;
+}
+
 /* ==================== Accessibility & Motion Preferences ==================== */
 
 @media (prefers-reduced-motion: reduce) {
@@ -315,6 +356,14 @@
 
 @media (prefers-contrast: more) {
   .igseek-visual-shell :is(
+    .glass-card,
+    .glass-composer,
+    .igseek-chat-composer,
+    nav,
+    aside,
+    main > header
+  ),
+  html[data-lg-refract='on'] .igseek-visual-shell :is(
     .glass-card,
     .glass-composer,
     .igseek-chat-composer,
