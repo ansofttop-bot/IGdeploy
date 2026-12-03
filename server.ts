@@ -12,6 +12,15 @@ app.set('trust proxy', 1);
 const port = Number(process.env.PORT) || 3000;
 const isProduction = process.env.NODE_ENV === 'production';
 
+// Baseline hardening headers, safe for the SPA, the Android WebView and the
+// streaming chat transport. Deliberately no CSP here: index.html boot scripts
+// are intentionally inline to run before first paint.
+app.use((_req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  next();
+});
+
 app.get(['/api/health', '/healthz'], (_req, res) => {
   res.status(200).json({ ok: true, uptime: Math.round(process.uptime()) });
 });
@@ -353,8 +362,22 @@ async function startServer() {
     app.use(viteDevServer.middlewares);
   } else {
     const distPath = path.resolve(__dirname, 'dist');
-    app.use(express.static(distPath));
+    // Vite emits content-hashed files under dist/assets — those are safe to
+    // cache immutably for a year. Everything else (index.html, manifest,
+    // service worker) stays no-cache so deploys land immediately.
+    app.use(
+      express.static(distPath, {
+        setHeaders: (res, filePath) => {
+          if (/[\\\\/]assets[\\\\/]/.test(filePath)) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          } else {
+            res.setHeader('Cache-Control', 'no-cache');
+          }
+        },
+      }),
+    );
     app.get('*', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-cache');
       res.sendFile(path.resolve(distPath, 'index.html'));
     });
   }
