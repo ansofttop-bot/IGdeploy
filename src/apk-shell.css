@@ -330,9 +330,13 @@ html.apk-shell select:focus-visible {
     width: min(308px, calc(100vw - 44px));
   }
 
-  html.apk-shell aside > div:first-child,
-  html.apk-shell aside > div:nth-child(2) {
+  /* Every drawer section spans the full aside width: the aside is responsive
+     (min(308px, 100vw - 44px)) while the inner sections used a fixed 280px,
+     which clipped the language / theme / close buttons on narrow screens and
+     left the footer section misaligned on wider ones. */
+  html.apk-shell aside > div {
     width: 100%;
+    min-width: 0;
   }
 }
 
@@ -425,7 +429,10 @@ html.apk-shell .apk-drawer-new-chat {
 
 /* Compose-style tool launcher. The web layout keeps every tool inline. */
 html.apk-shell .apk-tools-details {
-  position: static;
+  /* Anchoring context for the tools sheet: the popup must attach to the plus
+     button, not to the viewport — the composer glass layer creates its own
+     containing block for fixed descendants, which used to misplace it. */
+  position: relative;
   flex: 0 0 auto;
   display: block;
   list-style: none;
@@ -459,10 +466,14 @@ html.apk-shell .apk-tools-details[open] > summary {
 
 html.apk-shell .apk-tools-menu-content {
   display: none;
-  position: fixed;
+  /* Anchored just above the composer / plus button instead of the viewport:
+     `position: fixed` resolved against the glass composer (a containing block
+     for fixed descendants), which floated the sheet mid-screen on the welcome
+     composer. Absolute keeps it attached where the tap happened. */
+  position: absolute;
   z-index: 90;
-  left: 14px;
-  bottom: calc(var(--apk-safe-bottom) + 94px);
+  left: 6px;
+  bottom: calc(100% + 12px);
   width: min(276px, calc(100vw - 28px));
   max-height: min(58vh, 430px);
   overflow-y: auto;
@@ -606,10 +617,11 @@ html.apk-shell .apk-chat-welcome .apk-tools-details > summary {
   }
 }
 
-/* Browser rendering of the shared toolbar remains the original inline row. */
-html.web-shell .apk-tools-details--web {
-  display: contents;
-}
+/* Browser rendering of the shared toolbar is owned by src/index.css:
+   `.apk-tools-details--web` is a real positioned launcher there. The old
+   `display: contents` override dissolved the element's box, so the plus
+   button had no anchor and its menu positioned against the wrong ancestor
+   (and could land off-screen). Do not resurrect that rule. */
 
 
 /* --------------------------------------------------------------------------
