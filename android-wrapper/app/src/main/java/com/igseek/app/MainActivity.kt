@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.graphics.Color
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Message
 import android.util.TypedValue
@@ -414,6 +415,16 @@ class MainActivity : AppCompatActivity() {
             mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
             javaScriptCanOpenWindowsAutomatically = true
             setSupportMultipleWindows(true)
+            // The web build renders its own light/dark palette. On a dark-mode
+            // phone the platform otherwise applies "algorithmic darkening" to
+            // the page: it skips the gradient header but dims every solid
+            // surface below it, which reads as an eclipse/shadow. Opt out.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                isAlgorithmicDarkeningAllowed = false
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                @Suppress("DEPRECATION")
+                forceDark = WebSettings.FORCE_DARK_OFF
+            }
             val cleanUa = userAgentString
                 .replace("; wv", "")
                 .replace("wv;", "")

@@ -261,7 +261,7 @@ export function applyTheme(theme: Theme) {
     root.classList.remove("light");
   }
 
-  root.style.colorScheme = theme;
+  root.style.colorScheme = theme === "dark" ? "dark" : "only light";
 
   try {
     window.localStorage.setItem(STORAGE_KEY, theme);

@@ -4,6 +4,14 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <!--
+      The app paints its own light palette. `only light` tells Chrome/Android
+      WebView not to apply automatic darkening, which otherwise dims solid
+      surfaces but not the gradient header ("eclipse" effect on dark phones).
+      The inline script below switches this to `dark` when the in-app dark
+      theme is active.
+    -->
+    <meta name="color-scheme" content="only light" />
+    <!--
       Runtime detection, executed before the first paint.
       The same build is served to a browser tab and to the IGseek Android WebView;
       marking <html data-runtime="apk"> here (instead of after React mounts) prevents
@@ -51,7 +59,7 @@
     <script>
       (function () {
         try {
-          var BUILD_ID = 'igseek-2026-12-04-stage9-welcome-clean';
+          var BUILD_ID = 'igseek-2026-12-04-stage10-no-auto-dark';
           var KEY = 'igseek:build_id';
           var prev = null;
           try { prev = window.localStorage.getItem(KEY); } catch (e) {}
@@ -323,7 +331,7 @@
             doc.classList.add('light');
             doc.classList.remove('dark');
           }
-          doc.style.colorScheme = t;
+          doc.style.colorScheme = t === 'dark' ? 'dark' : 'only light';
           var a = localStorage.getItem('igseek:accent') || 'default';
           var presets = {
             default: { dark: '#ef4444', light: '#18181b', filter: 'none', soft: 'rgba(239, 68, 68, 0.15)', border: 'rgba(239, 68, 68, 0.35)', activeBg: '#381016', bubbleBg: '#3a131a', shadow: '0 0 16px rgba(239, 68, 68, 0.28)', glow: 'rgba(239, 68, 68, 0.45)', lightSoft: 'rgba(24, 24, 27, 0.08)', lightBorder: 'rgba(24, 24, 27, 0.18)', lightShadow: '0 4px 12px rgba(0, 0, 0, 0.1)', lightGlow: 'rgba(0, 0, 0, 0.15)' },

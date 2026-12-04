@@ -112,7 +112,10 @@ html.apk-shell {
   --apk-panel-border: rgba(255, 255, 255, 0.085);
   --apk-composer-bg: rgba(21, 21, 26, 0.96);
   --apk-composer-border: rgba(255, 255, 255, 0.11);
-  color-scheme: dark;
+  /* Default to the light palette; `.dark` below opts into dark. Declaring
+     `dark` here made a light page claim a dark color-scheme whenever the
+     inline theme script had not run yet. */
+  color-scheme: light;
   -webkit-tap-highlight-color: transparent;
 }
 
