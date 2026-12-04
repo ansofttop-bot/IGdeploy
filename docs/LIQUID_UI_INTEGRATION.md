@@ -303,3 +303,54 @@ esbuild; the CSS is additive and brace/paren-balanced; the logo block is
 untouched. Pushed without a full local build/QA pass — the live follow-up is
 a visual check of the welcome page and a long chat in both themes (hard
 refresh: Ctrl+Shift+R).
+
+## Stage 6 (2026-12-04): no dots on light backdrop, forced cache reset, schema-exact chat caps
+
+User feedback driving this stage: the light-theme background shows a ripple /
+dot pattern, users must hard-refresh to receive updates, the APK build should
+run on GitHub Actions, and the "Invalid request" error still appears after
+roughly twenty messages.
+
+1. **Film grain removed from the light backdrop** — the ::after detail layer
+   carried an SVG `feTurbulence` grain at 6.5% alpha; over near-white
+   surfaces it reads as a field of dots. The light `::after` now layers only
+   smooth gradients: an ultra-faint brand-tinted bloom (5% `color-mix`, top
+   right), the soft vignette and the diagonal sheen. The dark theme keeps the
+   grain, softened 5.5% -> 4.5%, where it reads as depth. The logo block and
+   the glass scope (composer + chips only) are untouched.
+2. **Forced cache reset** — three coordinated pieces so users never need
+   Ctrl+Shift+R again:
+   - `index.html` carries a `BUILD_ID` inline; a returning client whose
+     stored id differs purges every Cache Storage entry and calls
+     `registration.update()` on all service workers in the same load.
+   - `vite.config.ts` workbox options add explicit `skipWaiting`,
+     `clientsClaim`, `cleanupOutdatedCaches` (autoUpdate already implies
+     them; now they are pinned and documented).
+   - `vercel.json` adds explicit `no-cache` headers for `/sw.js` and
+     `/manifest.webmanifest`; index.html was already served with
+     `max-age=0, must-revalidate`, and hashed `/assets/*` stay immutable.
+3. **Chat normalizer pinned to the real schema caps** — the stage-5 wrapper
+   in `api/chat.mjs` kept "the last 60" messages while the bundled
+   `BodySchema` allows `.max(50)` TOTAL, so chats still died with a bare 400
+   at message 51+. The wrapper now keeps system blocks (max 10) plus the
+   most recent non-system messages within a 50-message TOTAL budget, clamps
+   per-item library file content to 500 KB, drops oversized library dataUrls
+   (text is kept), and clamps memory content/attachment text to the schema
+   caps (1500/1200). Everything stays at-or-below the bundled schema even if
+   `_handlers.mjs` is never rebuilt.
+4. **WebView APK build re-run** — `android-wrapper` is bumped to
+   versionCode 3 (`2.0.1-webview`), which matches the
+   `.github/workflows/build-webview-apk.yml` push paths and triggers a fresh
+   GitHub Actions build. The wrapper is already a pure WebView shell loading
+   the live site (`https://i-gdeploy-luan.vercel.app`), so the new UI ships
+   to APK users through the web build.
+
+Verification performed locally: `node --check api/chat.mjs` (ESM syntax), a
+node unit run of `normalizeChatPayload` (120 messages -> 10 system + 40
+recent; library file with 600 KB content clamped to 500 KB; oversized dataUrl
+dropped while content survives; memory fields clamped; small payloads
+untouched), `JSON.parse` on `vercel.json`, and a brace-balance check on the
+CSS. No schema changes were made in `src/routes/api/chat.ts` (the 176 KB
+file still does not fit a single GitHub API payload here), so the deployed
+bundle and the wrapper stay consistent at 50 messages — with zero output
+quality impact because the model layer uses only the last 24/10 messages.
