@@ -2,10 +2,12 @@
    IGseek Visual System: ShaderGradient Backdrop + Liquid Glass UI + Liquid Metal Logo
    Works across both Desktop and Mobile, in both Light and Dark themes.
 
-   Stage 2: the backdrop is now the real @shadergradient/react renderer on
-   @react-three/fiber (see src/components/visuals/ShaderGradientBackdrop.tsx),
-   and Chromium desktop gets true glass refraction through the SVG displacement
-   filter declared in LiquidGlassDefs.tsx. No upstream shaders or code copied.
+   Stage 5 (user feedback): liquid glass is now RESERVED to the composer and
+   the chips. Sidebar, header, cards, dialogs, menus, buttons and docks are
+   calm, opaque "quiet chrome" surfaces (minimalist solid panels, hairline
+   edges, soft depth). The logo mark is untouched. The background detail layer
+   is tuned to stay restrained but actually perceptible, and the no-WebGL CSS
+   fallback is desaturated so it no longer reads as a red glow.
    ============================================================================ */
 
 .igseek-visual-shell {
@@ -27,10 +29,14 @@
   display: block;
 }
 
+/* No-WebGL fallback (reduced motion, missing WebGL2, lazy-chunk failure).
+   Previously this mixed raw brand tints — on the dark theme it painted the
+   very red glow users reported. It now mixes the accent toward neutral so the
+   static fallback matches the calm WebGL palette. */
 .igseek-shader-fallback {
   background:
-    radial-gradient(ellipse 80% 60% at 20% 15%, var(--brand-soft), transparent 60%),
-    radial-gradient(ellipse 70% 55% at 85% 80%, var(--brand-border), transparent 62%),
+    radial-gradient(ellipse 80% 60% at 20% 15%, color-mix(in srgb, var(--brand-soft) 42%, transparent), transparent 60%),
+    radial-gradient(ellipse 70% 55% at 85% 80%, color-mix(in srgb, var(--brand-border) 28%, transparent), transparent 62%),
     var(--background);
 }
 
@@ -57,75 +63,142 @@
   background-color: color-mix(in srgb, var(--background) 52%, transparent) !important;
 }
 
-/* ==================== Apple Liquid Glass Surfaces (Desktop + Mobile) ==================== */
+/* ==================== Stage 5: quiet chrome (solid app surfaces) ==================== */
 
-/* Note: .apk-tools-menu-content is intentionally NOT in these lists — it is a
-   popover, not scenery. The translucent glass gradient let the welcome text
-   bleed through the open "+" sheet and made it read as a floating, broken
-   icon rail; index.css owns its solid surface (and the APK sheet keeps
-   apk-shell.css). */
-.igseek-visual-shell :is(
-  .glass-card,
-  .glass-composer,
-  .igseek-chat-composer,
-  nav,
-  aside,
-  main > header,
-  .apk-dock-panel
-) {
-  background: linear-gradient(
-    135deg,
-    rgb(255 255 255 / 0.62) 0%,
-    rgb(255 255 255 / 0.38) 55%,
-    rgb(255 255 255 / 0.52) 100%
-  ) !important;
-  -webkit-backdrop-filter: blur(22px) saturate(185%) !important;
-  backdrop-filter: blur(22px) saturate(185%) !important;
-  border: 1px solid rgb(255 255 255 / 0.72) !important;
-  box-shadow:
-    inset 0 1px 1.5px rgb(255 255 255 / 0.92),
-    inset 0 -1px 1px rgb(15 23 42 / 0.06),
-    0 18px 42px -22px rgb(15 23 42 / 0.22) !important;
+/* Shared tokens for the de-glassed chrome. Minimalist solid panels: a subtle
+   vertical value shift for depth, hairline borders, one soft ambient shadow.
+   No backdrop blur anywhere in this section. */
+:root {
+  --igseek-chrome-surface: linear-gradient(180deg, #ffffff 0%, oklch(0.985 0.002 20) 100%);
+  --igseek-chrome-card: #ffffff;
+  --igseek-chrome-border: oklch(0 0 0 / 0.08);
+  --igseek-chrome-shadow: 0 1px 2px oklch(0 0 0 / 0.04), 0 12px 32px -24px oklch(0 0 0 / 0.28);
+  --igseek-control-surface: oklch(1 0 0 / 0.6);
+  --igseek-control-hover: oklch(1 0 0 / 0.85);
 }
 
-.dark .igseek-visual-shell :is(
-  .glass-card,
-  .glass-composer,
-  .igseek-chat-composer,
-  nav,
-  aside,
-  main > header,
-  .apk-dock-panel
-) {
-  background: linear-gradient(
-    135deg,
-    rgb(255 255 255 / 0.11) 0%,
-    rgb(20 20 26 / 0.52) 50%,
-    rgb(255 255 255 / 0.06) 100%
-  ) !important;
-  -webkit-backdrop-filter: blur(24px) saturate(190%) !important;
-  backdrop-filter: blur(24px) saturate(190%) !important;
-  border: 1px solid rgb(255 255 255 / 0.18) !important;
-  box-shadow:
-    inset 0 1px 1.5px rgb(255 255 255 / 0.28),
-    inset 0 -1px 1px rgb(0 0 0 / 0.35),
-    0 20px 46px -20px rgb(0 0 0 / 0.68) !important;
+html.dark {
+  --igseek-chrome-surface: linear-gradient(180deg, oklch(0.16 0.008 20) 0%, oklch(0.135 0.006 20) 100%);
+  --igseek-chrome-card: oklch(0.155 0.007 20);
+  --igseek-chrome-border: oklch(1 0 0 / 0.08);
+  --igseek-chrome-shadow: 0 1px 2px oklch(0 0 0 / 0.3), 0 16px 40px -28px oklch(0 0 0 / 0.65);
+  --igseek-control-surface: oklch(1 0 0 / 0.06);
+  --igseek-control-hover: oklch(1 0 0 / 0.11);
 }
 
-/* Header and sidebar sit cleanly with edge border only where needed */
+/* Sidebar, header, cards and the dock panel: opaque surfaces over the gradient. */
+.igseek-visual-shell :is(aside, main > header, .glass-card, .apk-dock-panel) {
+  background: var(--igseek-chrome-surface) !important;
+  border: 1px solid var(--igseek-chrome-border) !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+  box-shadow: var(--igseek-chrome-shadow) !important;
+}
+
+/* Header: bottom hairline only — no double lines against the sidebar. */
 .igseek-visual-shell main > header {
   border-top: 0 !important;
   border-left: 0 !important;
   border-right: 0 !important;
-  box-shadow:
-    inset 0 -1px 0 rgb(255 255 255 / 0.45),
-    0 8px 24px -18px rgb(15 23 42 / 0.18) !important;
+  box-shadow: none !important;
 }
 
-.dark .igseek-visual-shell main > header {
+/* Sidebar: right hairline only; the mobile drawer keeps a clean edge. */
+.igseek-visual-shell aside {
+  border-top: 0 !important;
+  border-bottom: 0 !important;
+  border-left: 0 !important;
+  box-shadow: none !important;
+}
+
+/* Dialog panels (profile, confirm, library picker, long-text, pro offer):
+   fully solid, slightly elevated, zero blur — chat must never bleed through. */
+.igseek-visual-shell .fixed .glass-card,
+.igseek-visual-shell .fixed.glass-card {
+  background: var(--igseek-chrome-card) !important;
+  border: 1px solid var(--igseek-chrome-border) !important;
+  box-shadow: 0 24px 70px -28px oklch(0 0 0 / 0.5) !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
+.dark .igseek-visual-shell .fixed .glass-card,
+.dark .igseek-visual-shell .fixed.glass-card {
+  background: var(--igseek-chrome-card) !important;
+}
+
+/* Tailwind frosted utilities (backdrop-blur-*) are scattered across app.tsx
+   (sidebar, plus-menu, floating toolbars, dialog scrims, dropdowns). Glass is
+   reserved for the composer and the chips, so every stray utility is killed
+   here first; the composer/chips rules below re-grant blur afterwards and win
+   by cascade order. */
+.igseek-visual-shell [class*="backdrop-blur"] {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
+/* The "+" tools popover is a menu, not scenery: solid surface, no frost. */
+.igseek-visual-shell .apk-tools-menu-content {
+  background: color-mix(in srgb, var(--background) 98%, transparent) !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
+/* The dock wrapper <nav> only positions the panel — it must not paint its own
+   strip behind (and around) the .apk-dock-panel. */
+.igseek-visual-shell nav:has(> .apk-dock-panel),
+.dark .igseek-visual-shell nav:has(> .apk-dock-panel) {
+  background: transparent !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
+/* Navigation lists inside the sidebar are layout, not chrome. */
+.igseek-visual-shell .igseek-app-layer aside nav,
+.dark .igseek-visual-shell .igseek-app-layer aside nav {
+  background: transparent !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
+/* ==================== Liquid Glass: composer + chips only ==================== */
+
+/* The two surviving glass surfaces, tuned to the glassmorphism checklist
+   (blur 10-20px, translucent layer, 1px light border, inset highlight). */
+
+/* Composer */
+.igseek-visual-shell :is(.glass-composer, .igseek-chat-composer) {
+  background: linear-gradient(
+    135deg,
+    rgb(255 255 255 / 0.55) 0%,
+    rgb(255 255 255 / 0.35) 55%,
+    rgb(255 255 255 / 0.45) 100%
+  ) !important;
+  -webkit-backdrop-filter: blur(20px) saturate(170%) !important;
+  backdrop-filter: blur(20px) saturate(170%) !important;
+  border: 1px solid rgb(255 255 255 / 0.65) !important;
   box-shadow:
-    inset 0 -1px 0 rgb(255 255 255 / 0.12),
-    0 8px 24px -16px rgb(0 0 0 / 0.55) !important;
+    inset 0 1px 1.5px rgb(255 255 255 / 0.85),
+    0 18px 44px -22px oklch(0 0 0 / 0.3) !important;
+}
+
+.dark .igseek-visual-shell :is(.glass-composer, .igseek-chat-composer) {
+  background: linear-gradient(
+    135deg,
+    rgb(255 255 255 / 0.1) 0%,
+    rgb(20 20 26 / 0.5) 50%,
+    rgb(255 255 255 / 0.05) 100%
+  ) !important;
+  -webkit-backdrop-filter: blur(22px) saturate(180%) !important;
+  backdrop-filter: blur(22px) saturate(180%) !important;
+  border: 1px solid rgb(255 255 255 / 0.14) !important;
+  box-shadow:
+    inset 0 1px 1.5px rgb(255 255 255 / 0.22),
+    0 20px 46px -20px oklch(0 0 0 / 0.65) !important;
 }
 
 /* Composer focus glow */
@@ -145,95 +218,71 @@
     0 22px 52px -18px var(--brand-glow-shadow) !important;
 }
 
-/* Tactile Liquid Glass buttons, chips, suggestion cards & sidebar controls */
-.igseek-visual-shell :is(
-  .glass-button,
-  .glass-chip,
-  .glass-sidebar-btn,
-  .apk-native-prompt,
-  .apk-model-selector
-) {
-  background: linear-gradient(
-    180deg,
-    rgb(255 255 255 / 0.72) 0%,
-    rgb(255 255 255 / 0.42) 100%
-  ) !important;
-  -webkit-backdrop-filter: blur(18px) saturate(175%) !important;
-  backdrop-filter: blur(18px) saturate(175%) !important;
-  border: 1px solid rgb(255 255 255 / 0.78) !important;
+/* Chips: welcome suggestion cards (.apk-native-prompt) and .glass-chip */
+.igseek-visual-shell :is(.glass-chip, .apk-native-prompt) {
+  background: linear-gradient(180deg, rgb(255 255 255 / 0.62) 0%, rgb(255 255 255 / 0.38) 100%) !important;
+  -webkit-backdrop-filter: blur(14px) saturate(165%) !important;
+  backdrop-filter: blur(14px) saturate(165%) !important;
+  border: 1px solid rgb(255 255 255 / 0.7) !important;
   box-shadow:
-    inset 0 1px 1px rgb(255 255 255 / 0.95),
-    inset 0 -1px 1px rgb(15 23 42 / 0.05),
-    0 8px 22px -14px rgb(15 23 42 / 0.24) !important;
-  transition: transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1),
-    background 180ms ease,
-    border-color 180ms ease,
-    box-shadow 180ms ease !important;
+    inset 0 1px 1px rgb(255 255 255 / 0.8),
+    0 6px 18px -12px oklch(0 0 0 / 0.28) !important;
+  transition: background 180ms ease, border-color 180ms ease, box-shadow 180ms ease !important;
 }
 
-.dark .igseek-visual-shell :is(
-  .glass-button,
-  .glass-chip,
-  .glass-sidebar-btn,
-  .apk-native-prompt,
-  .apk-model-selector
-) {
-  background: linear-gradient(
-    180deg,
-    rgb(255 255 255 / 0.13) 0%,
-    rgb(255 255 255 / 0.05) 100%
-  ) !important;
-  -webkit-backdrop-filter: blur(18px) saturate(180%) !important;
-  backdrop-filter: blur(18px) saturate(180%) !important;
-  border: 1px solid rgb(255 255 255 / 0.18) !important;
+.dark .igseek-visual-shell :is(.glass-chip, .apk-native-prompt) {
+  background: linear-gradient(180deg, rgb(255 255 255 / 0.1) 0%, rgb(255 255 255 / 0.045) 100%) !important;
+  -webkit-backdrop-filter: blur(14px) saturate(165%) !important;
+  backdrop-filter: blur(14px) saturate(165%) !important;
+  border: 1px solid rgb(255 255 255 / 0.13) !important;
   box-shadow:
-    inset 0 1px 1px rgb(255 255 255 / 0.28),
-    inset 0 -1px 1px rgb(0 0 0 / 0.32),
-    0 10px 24px -14px rgb(0 0 0 / 0.65) !important;
+    inset 0 1px 1px rgb(255 255 255 / 0.2),
+    0 8px 20px -12px oklch(0 0 0 / 0.55) !important;
 }
 
-.igseek-visual-shell :is(
-  .glass-button,
-  .glass-chip,
-  .glass-sidebar-btn,
-  .apk-native-prompt,
-  .apk-model-selector
-):hover {
-  border-color: color-mix(in srgb, var(--brand) 48%, rgb(255 255 255 / 0.8)) !important;
+.igseek-visual-shell :is(.glass-chip, .apk-native-prompt):hover {
+  border-color: color-mix(in srgb, var(--brand) 42%, rgb(255 255 255 / 0.7)) !important;
   box-shadow:
-    inset 0 1px 1.5px rgb(255 255 255 / 0.95),
-    0 12px 28px -12px var(--brand-glow-shadow) !important;
-  transform: translateY(-1px) !important;
+    inset 0 1px 1.5px rgb(255 255 255 / 0.85),
+    0 10px 24px -12px var(--brand-glow-shadow) !important;
 }
 
-.dark .igseek-visual-shell :is(
-  .glass-button,
-  .glass-chip,
-  .glass-sidebar-btn,
-  .apk-native-prompt,
-  .apk-model-selector
-):hover {
-  background: linear-gradient(
-    180deg,
-    rgb(255 255 255 / 0.19) 0%,
-    rgb(255 255 255 / 0.08) 100%
-  ) !important;
-  border-color: color-mix(in srgb, var(--brand) 58%, rgb(255 255 255 / 0.3)) !important;
-  box-shadow:
-    inset 0 1px 1.5px rgb(255 255 255 / 0.36),
-    0 14px 30px -12px var(--brand-glow-shadow) !important;
+.dark .igseek-visual-shell :is(.glass-chip, .apk-native-prompt):hover {
+  background: linear-gradient(180deg, rgb(255 255 255 / 0.16) 0%, rgb(255 255 255 / 0.07) 100%) !important;
+  border-color: color-mix(in srgb, var(--brand) 52%, rgb(255 255 255 / 0.3)) !important;
 }
 
-.igseek-visual-shell :is(
-  .glass-button,
-  .glass-chip,
-  .glass-sidebar-btn,
-  .apk-native-prompt
-):active {
-  transform: translateY(0) scale(0.985) !important;
+/* ==================== Quiet controls (solid buttons) ==================== */
+
+/* Regular controls are matte: flat fill, hairline border, quiet hover.
+   No backdrop blur, no lift-jumps — interaction feedback comes from surface
+   and border tints (minimalist checklist: subtle hover, 180-200ms). */
+.igseek-visual-shell :is(.glass-button, .glass-sidebar-btn, .apk-model-selector) {
+  background: var(--igseek-control-surface) !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+  border: 1px solid var(--igseek-chrome-border) !important;
+  box-shadow: none !important;
+  transition: background 170ms ease, border-color 170ms ease, color 170ms ease !important;
 }
 
-/* Primary brand glass button */
+.igseek-visual-shell :is(.glass-button, .glass-sidebar-btn, .apk-model-selector):hover {
+  background: var(--igseek-control-hover) !important;
+  border-color: color-mix(in srgb, var(--brand) 30%, var(--igseek-chrome-border)) !important;
+}
+
+.igseek-visual-shell :is(.glass-button, .glass-sidebar-btn, .apk-model-selector):active {
+  transform: none !important;
+}
+
+/* Active sidebar entry keeps a quiet brand tint. */
+.igseek-visual-shell .glass-sidebar-btn[data-active="true"] {
+  background: color-mix(in srgb, var(--brand) 12%, var(--igseek-control-surface)) !important;
+  border-color: color-mix(in srgb, var(--brand) 45%, transparent) !important;
+  color: var(--color-foreground) !important;
+}
+
+/* Primary brand action stays a solid brand gradient (no blur). */
 .igseek-visual-shell .glass-button-brand {
   background: linear-gradient(
     135deg,
@@ -245,6 +294,28 @@
   box-shadow:
     inset 0 1px 1.5px rgb(255 255 255 / 0.55),
     0 10px 26px -8px var(--brand-glow-shadow) !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
+/* ==================== Real Glass Refraction (Chromium desktop) ==================== */
+
+/* liquid-glass-js models glass as refraction + rim light + tint + blur on the
+   backdrop. Chromium can run the refraction part natively by piping an SVG
+   feDisplacementMap filter into backdrop-filter — no page snapshots, no extra
+   WebGL contexts. JS (LiquidGlassDefs) opts in via html[data-lg-refract='on']
+   only for Chromium, desktop-grade pointers, allowed motion and non-APK
+   runtimes. Stage 5: refraction follows the new glass scope — composer and
+   chips only; all chrome stays matte. */
+
+html[data-lg-refract='on'] .igseek-visual-shell :is(
+  .glass-composer,
+  .igseek-chat-composer,
+  .glass-chip,
+  .apk-native-prompt
+) {
+  -webkit-backdrop-filter: url(#igseek-liquid-glass-refract) blur(16px) saturate(170%) !important;
+  backdrop-filter: url(#igseek-liquid-glass-refract) blur(16px) saturate(170%) !important;
 }
 
 /* ==================== Liquid Metal Logo (Light + Dark, Desktop + Mobile) ==================== */
@@ -316,41 +387,6 @@
   to { background-position: 100% 70%; transform: scale(1.06); }
 }
 
-/* ==================== Real Glass Refraction (Chromium desktop) ==================== */
-
-/* liquid-glass-js models glass as refraction + rim light + tint + blur on the
-   backdrop. Chromium can run the refraction part natively by piping an SVG
-   feDisplacementMap filter into backdrop-filter — no page snapshots, no extra
-   WebGL contexts. JS (LiquidGlassDefs) opts in via html[data-lg-refract='on']
-   only for Chromium, desktop-grade pointers, allowed motion and non-APK runtimes;
-   everyone else keeps the plain blur/saturate layers above. */
-
-html[data-lg-refract='on'] .igseek-visual-shell :is(
-  .glass-card,
-  .glass-composer,
-  .igseek-chat-composer,
-  nav,
-  aside,
-  main > header,
-  .apk-dock-panel
-) {
-  -webkit-backdrop-filter: url(#igseek-liquid-glass-refract) blur(18px) saturate(185%) !important;
-  backdrop-filter: url(#igseek-liquid-glass-refract) blur(18px) saturate(185%) !important;
-}
-
-html.dark[data-lg-refract='on'] .igseek-visual-shell :is(
-  .glass-card,
-  .glass-composer,
-  .igseek-chat-composer,
-  nav,
-  aside,
-  main > header,
-  .apk-dock-panel
-) {
-  -webkit-backdrop-filter: url(#igseek-liquid-glass-refract) blur(20px) saturate(190%) !important;
-  backdrop-filter: url(#igseek-liquid-glass-refract) blur(20px) saturate(190%) !important;
-}
-
 /* ==================== Accessibility & Motion Preferences ==================== */
 
 @media (prefers-reduced-motion: reduce) {
@@ -365,17 +401,16 @@ html.dark[data-lg-refract='on'] .igseek-visual-shell :is(
     .glass-card,
     .glass-composer,
     .igseek-chat-composer,
-    nav,
+    .glass-chip,
+    .apk-native-prompt,
     aside,
     main > header
   ),
   html[data-lg-refract='on'] .igseek-visual-shell :is(
-    .glass-card,
     .glass-composer,
     .igseek-chat-composer,
-    nav,
-    aside,
-    main > header
+    .glass-chip,
+    .apk-native-prompt
   ) {
     background: var(--background) !important;
     border-color: var(--foreground) !important;
@@ -397,49 +432,6 @@ html.dark[data-lg-refract='on'] .igseek-visual-shell :is(
   .igseek-visual-shell::after {
     display: none;
   }
-}
-
-/* ==================== Readability guards (stage-2 polish) ==================== */
-
-/* Decorative glass stays on app chrome. Anything that renders inside a fixed
-   overlay — profile dialog, confirm dialogs, library picker, long-text modal,
-   pro offer — must keep a solid, readable card surface: the translucent glass
-   gradient previously let the chat bleed straight through the dialog. */
-.igseek-visual-shell .fixed .glass-card,
-.igseek-visual-shell .fixed.glass-card {
-  background: color-mix(in srgb, var(--color-card) 97%, transparent) !important;
-  border: 1px solid var(--color-border) !important;
-  box-shadow: 0 24px 70px -28px rgb(15 23 42 / 0.5) !important;
-  -webkit-backdrop-filter: blur(18px) saturate(150%) !important;
-  backdrop-filter: blur(18px) saturate(150%) !important;
-}
-
-.dark .igseek-visual-shell .fixed .glass-card,
-.dark .igseek-visual-shell .fixed.glass-card {
-  background: color-mix(in srgb, var(--color-card) 97%, transparent) !important;
-  border: 1px solid var(--color-border) !important;
-}
-
-/* The dock wrapper <nav> only positions the panel — it must not paint its own
-   glass strip behind (and around) the already-glassy .apk-dock-panel. */
-.igseek-visual-shell nav:has(> .apk-dock-panel),
-.dark .igseek-visual-shell nav:has(> .apk-dock-panel) {
-  background: transparent !important;
-  border: 0 !important;
-  box-shadow: none !important;
-  -webkit-backdrop-filter: none !important;
-  backdrop-filter: none !important;
-}
-
-/* Navigation lists inside the sidebar are layout, not chrome: a glass panel
-   wrapped around them looked like a misplaced card inside the drawer. */
-.igseek-visual-shell .igseek-app-layer aside nav,
-.dark .igseek-visual-shell .igseek-app-layer aside nav {
-  background: transparent !important;
-  border: 0 !important;
-  box-shadow: none !important;
-  -webkit-backdrop-filter: none !important;
-  backdrop-filter: none !important;
 }
 
 /* ==================== Stage-3: readability & glare polish (CSS-only) ==================== */
@@ -513,16 +505,18 @@ html.apk-shell.dark {
   --apk-panel-bg: rgba(19, 19, 23, 0.97);
 }
 
-/* ==================== Stage-4: calm, detailed backdrop ==================== */
+/* ==================== Stage-4/5: calm, detailed backdrop ==================== */
 
 /* The WebGL scene peaked with saturated brand-red patches and blown 3d-light
-   hotspots on the dark theme ("яркого красного сияния и пересветов"). The
-   palette itself is muted in ShaderGradientScene.tsx (desaturated brand mix,
-   no bright third color, lower brightness/strength). This CSS pass finishes
-   the job on the background only:
-     - a gentle saturate/brightness tone-down on the canvas itself,
-     - a barely-visible detail layer on the shell (::after): fine film grain,
-       a soft vignette and an ultra-faint diagonal sheen.
+   hotspots on the dark theme. The palette itself is muted in
+   ShaderGradientScene.tsx (desaturated brand mix, no bright third color,
+   lower brightness/strength). CSS finishes the job on the background only:
+     - a gentle saturate/brightness tone-down on the backdrop (canvas AND the
+       no-WebGL fallback both carry .igseek-shader-backdrop),
+     - a restrained detail layer on the shell (::after): fine film grain, a
+       soft vignette and an ultra-faint diagonal sheen — nudged up from stage
+       4 because users could not detect the layer at 4.5-5% alpha, but still
+       far from decorative noise.
    The ::after paints inside the shell's stacking context above the backdrop
    (z-index 0, later in tree order) and below the app layer (z-index 1), is
    pointer-transparent and never touches app chrome. Static by design: the
@@ -533,7 +527,7 @@ html.apk-shell.dark {
 }
 
 html.dark .igseek-visual-shell .igseek-shader-backdrop {
-  filter: saturate(0.6) brightness(0.9) contrast(0.97);
+  filter: saturate(0.55) brightness(0.88) contrast(0.97);
 }
 
 .igseek-visual-shell::after {
@@ -543,8 +537,8 @@ html.dark .igseek-visual-shell .igseek-shader-backdrop {
   z-index: 0;
   pointer-events: none;
   background-image:
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3CfeComponentTransfer%3E%3CfeFuncA type='linear' slope='0.05' intercept='0'/%3E%3C/feComponentTransfer%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23g)'/%3E%3C/svg%3E"),
-    radial-gradient(115% 85% at 50% 44%, transparent 62%, rgb(0 0 0 / 0.1) 100%),
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3CfeComponentTransfer%3E%3CfeFuncA type='linear' slope='0.065' intercept='0'/%3E%3C/feComponentTransfer%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23g)'/%3E%3C/svg%3E"),
+    radial-gradient(115% 85% at 50% 44%, transparent 60%, rgb(0 0 0 / 0.12) 100%),
     linear-gradient(115deg, rgb(255 255 255 / 0.02) 0%, transparent 42%, transparent 62%, rgb(255 255 255 / 0.014) 100%);
   background-size: 180px 180px, 100% 100%, 100% 100%;
   background-repeat: repeat, no-repeat, no-repeat;
@@ -552,8 +546,8 @@ html.dark .igseek-visual-shell .igseek-shader-backdrop {
 
 html.dark .igseek-visual-shell::after {
   background-image:
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3CfeComponentTransfer%3E%3CfeFuncA type='linear' slope='0.045' intercept='0'/%3E%3C/feComponentTransfer%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23g)'/%3E%3C/svg%3E"),
-    radial-gradient(115% 85% at 50% 44%, transparent 58%, rgb(0 0 0 / 0.16) 100%),
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3CfeComponentTransfer%3E%3CfeFuncA type='linear' slope='0.055' intercept='0'/%3E%3C/feComponentTransfer%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23g)'/%3E%3C/svg%3E"),
+    radial-gradient(115% 85% at 50% 44%, transparent 56%, rgb(0 0 0 / 0.2) 100%),
     linear-gradient(115deg, rgb(216 222 230 / 0.016) 0%, transparent 42%, transparent 62%, rgb(216 222 230 / 0.012) 100%);
 }
 
