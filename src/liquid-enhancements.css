@@ -8,6 +8,12 @@
    edges, soft depth). The logo mark is untouched. The background detail layer
    is tuned to stay restrained but actually perceptible, and the no-WebGL CSS
    fallback is desaturated so it no longer reads as a red glow.
+
+   Stage 6 (user feedback): the film-grain noise reads as a field of dots /
+   ripple on the LIGHT theme, so the grain layer is removed there entirely —
+   the light backdrop keeps only smooth layers (soft brand bloom, vignette,
+   diagonal sheen). The dark theme keeps a softened grain (0.045 alpha) for
+   depth. Logo untouched.
    ============================================================================ */
 
 .igseek-visual-shell {
@@ -505,7 +511,7 @@ html.apk-shell.dark {
   --apk-panel-bg: rgba(19, 19, 23, 0.97);
 }
 
-/* ==================== Stage-4/5: calm, detailed backdrop ==================== */
+/* ==================== Stage-4/5/6: calm, detailed backdrop ==================== */
 
 /* The WebGL scene peaked with saturated brand-red patches and blown 3d-light
    hotspots on the dark theme. The palette itself is muted in
@@ -513,10 +519,12 @@ html.apk-shell.dark {
    lower brightness/strength). CSS finishes the job on the background only:
      - a gentle saturate/brightness tone-down on the backdrop (canvas AND the
        no-WebGL fallback both carry .igseek-shader-backdrop),
-     - a restrained detail layer on the shell (::after): fine film grain, a
-       soft vignette and an ultra-faint diagonal sheen — nudged up from stage
-       4 because users could not detect the layer at 4.5-5% alpha, but still
-       far from decorative noise.
+     - a restrained detail layer on the shell (::after). Stage 6: the film
+       grain (feTurbulence) is GONE from the light theme — at 6.5% alpha over
+       near-white surfaces it read as a field of dots / ripple — and the light
+       ::after now uses only smooth layers: an ultra-faint brand-tinted bloom,
+       the soft vignette and the diagonal sheen. The dark theme keeps a
+       softened grain (5.5% -> 4.5%) where it reads as depth, not noise.
    The ::after paints inside the shell's stacking context above the backdrop
    (z-index 0, later in tree order) and below the app layer (z-index 1), is
    pointer-transparent and never touches app chrome. Static by design: the
@@ -536,19 +544,23 @@ html.dark .igseek-visual-shell .igseek-shader-backdrop {
   inset: 0;
   z-index: 0;
   pointer-events: none;
+  /* Light theme: NO grain — smooth layers only. A barely-there brand-tinted
+     bloom adds life without any dot pattern. */
   background-image:
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3CfeComponentTransfer%3E%3CfeFuncA type='linear' slope='0.065' intercept='0'/%3E%3C/feComponentTransfer%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23g)'/%3E%3C/svg%3E"),
+    radial-gradient(55% 42% at 84% 10%, color-mix(in srgb, var(--brand) 5%, transparent), transparent 72%),
     radial-gradient(115% 85% at 50% 44%, transparent 60%, rgb(0 0 0 / 0.12) 100%),
     linear-gradient(115deg, rgb(255 255 255 / 0.02) 0%, transparent 42%, transparent 62%, rgb(255 255 255 / 0.014) 100%);
-  background-size: 180px 180px, 100% 100%, 100% 100%;
-  background-repeat: repeat, no-repeat, no-repeat;
+  background-size: 100% 100%, 100% 100%, 100% 100%;
+  background-repeat: no-repeat, no-repeat, no-repeat;
 }
 
 html.dark .igseek-visual-shell::after {
   background-image:
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3CfeComponentTransfer%3E%3CfeFuncA type='linear' slope='0.055' intercept='0'/%3E%3C/feComponentTransfer%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23g)'/%3E%3C/svg%3E"),
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3CfeComponentTransfer%3E%3CfeFuncA type='linear' slope='0.045' intercept='0'/%3E%3C/feComponentTransfer%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23g)'/%3E%3C/svg%3E"),
     radial-gradient(115% 85% at 50% 44%, transparent 56%, rgb(0 0 0 / 0.2) 100%),
     linear-gradient(115deg, rgb(216 222 230 / 0.016) 0%, transparent 42%, transparent 62%, rgb(216 222 230 / 0.012) 100%);
+  background-size: 180px 180px, 100% 100%, 100% 100%;
+  background-repeat: repeat, no-repeat, no-repeat;
 }
 
 /* The dark hero aura is part of the page glow: keep it barely visible and
