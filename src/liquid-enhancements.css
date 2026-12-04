@@ -14,6 +14,14 @@
    the light backdrop keeps only smooth layers (soft brand bloom, vignette,
    diagonal sheen). The dark theme keeps a softened grain (0.045 alpha) for
    depth. Logo untouched.
+
+   Stage 7 (user feedback): the hero aura froze in power saving mode and on
+   low-end devices ("аура лого не двигается"). Two causes fixed: the aura
+   keyframes animated background-position (paint-heavy, dropped by throttled
+   GPUs), and Android Battery Saver auto-enables prefers-reduced-motion which
+   set animation: none. The aura now animates compositor-driven transform
+   only and keeps a quiet 18s drift under reduced motion. The logo MARK
+   itself still respects motion preferences and is otherwise untouched.
    ============================================================================ */
 
 .igseek-visual-shell {
@@ -371,7 +379,11 @@ html[data-lg-refract='on'] .igseek-visual-shell :is(
   animation-duration: 14s;
 }
 
-/* Hero atmospheric aura visible in both Light and Dark themes */
+/* Hero atmospheric aura visible in both Light and Dark themes.
+   Stage 7: animated properties are compositor-only (transform) — the old
+   background-position animation forced full repaints every frame, which
+   power-saving modes and weak GPUs skip, freezing the aura. The element is
+   promoted to its own layer so the drift survives throttled frame rates. */
 .igseek-visual-shell .hero-logo-glow {
   opacity: 0.38 !important;
   pointer-events: none;
@@ -380,6 +392,7 @@ html[data-lg-refract='on'] .igseek-visual-shell :is(
     radial-gradient(ellipse at 70% 65%, var(--brand-border), transparent 65%) !important;
   background-size: 160% 160%;
   animation: igseek-liquid-atmosphere 12s ease-in-out infinite alternate;
+  will-change: transform;
 }
 
 @keyframes igseek-liquid-chrome {
@@ -389,16 +402,31 @@ html[data-lg-refract='on'] .igseek-visual-shell :is(
 }
 
 @keyframes igseek-liquid-atmosphere {
-  from { background-position: 0% 30%; transform: scale(1); }
-  to { background-position: 100% 70%; transform: scale(1.06); }
+  from { transform: translate3d(-1.8%, -1.4%, 0) scale(1.005); }
+  to { transform: translate3d(2%, 1.6%, 0) scale(1.075); }
+}
+
+/* Reduced-motion variant: shorter travel, slower cadence, same single
+   composited layer. Android Battery Saver flips prefers-reduced-motion on
+   automatically, so this keeps the hero alive without ignoring the request
+   for less motion. */
+@keyframes igseek-liquid-atmosphere-quiet {
+  from { transform: translate3d(-0.8%, -0.6%, 0) scale(1.01); }
+  to { transform: translate3d(0.9%, 0.7%, 0) scale(1.04); }
 }
 
 /* ==================== Accessibility & Motion Preferences ==================== */
 
 @media (prefers-reduced-motion: reduce) {
-  .igseek-visual-shell .logo-mark,
-  .igseek-visual-shell .hero-logo-glow {
+  .igseek-visual-shell .logo-mark {
     animation: none !important;
+  }
+  /* The aura keeps breathing via the quiet keyframes above: power saving
+     turns prefers-reduced-motion on implicitly, and a fully frozen hero
+     read as a broken page (user report). Tiny 0.9% drift, 18s, no repaints. */
+  .igseek-visual-shell .hero-logo-glow {
+    animation-name: igseek-liquid-atmosphere-quiet !important;
+    animation-duration: 18s !important;
   }
 }
 
