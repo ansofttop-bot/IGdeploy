@@ -763,3 +763,42 @@ html.dark .igseek-visual-shell {
     margin-top: 12px !important;
   }
 }
+
+
+/* The browser welcome screen shares the same DOM structure but intentionally
+   does not carry APK-only class names. Apply the same spacing repair to it. */
+.igseek-app-layer main div:has(> h1 + p) {
+  min-width: 0;
+  box-sizing: border-box;
+}
+.igseek-app-layer main div:has(> h1 + p) > div.mt-8 {
+  width: 100%;
+  min-width: 0;
+  margin-top: clamp(14px, 2.2vh, 22px) !important;
+}
+.igseek-app-layer main div:has(> h1 + p) > .apk-native-suggestions {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  margin: 16px 0 0 !important;
+  gap: 10px;
+}
+.igseek-app-layer main div:has(> h1 + p) > .apk-native-suggestions .apk-native-prompt {
+  min-width: 0;
+  height: auto;
+  min-height: 88px;
+  overflow: visible;
+}
+@media (max-width: 420px) {
+  .igseek-app-layer main div:has(> h1 + p) > .apk-native-suggestions {
+    gap: 8px;
+  }
+}
+@media (max-height: 760px) {
+  .igseek-app-layer main div:has(> h1 + p) > div.mt-8 {
+    margin-top: 12px !important;
+  }
+  .igseek-app-layer main div:has(> h1 + p) > .apk-native-suggestions {
+    margin-top: 12px !important;
+  }
+}
