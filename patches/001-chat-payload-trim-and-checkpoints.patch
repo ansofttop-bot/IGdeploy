@@ -1,0 +1,493 @@
+# Queued patch: 001-chat-payload-trim-and-checkpoints
+# Target: src/routes/app.tsx (the ~628 KB blob cannot travel through the
+# remote assistant's GitHub API tooling in one payload, so it travels as a
+# small unified diff instead and is applied by apply-queued-patches.yml).
+# Subject: fix(chat): client payload trim + reversible chat checkpoints (Stage 8)
+#
+# 1. runAssistantTurn now trims the outgoing /api/chat payload client-side:
+#    system blocks (max 10) + the most recent non-system messages within the
+#    bundled schema's 50-message TOTAL cap, per-item library clamps (content
+#    500k / dataUrl 1.6M) and a 2.4 MB total library budget (heaviest items
+#    dropped first). The serverless platform rejects bodies over ~4.5 MB
+#    BEFORE the server normalizer can clamp anything, which is what kept
+#    killing send / regenerate / edit-retry in long chats with a bare
+#    400/413 "Invalid request". The model layer never read more than the
+#    last 24/10 turns, so trimming is invisible to output quality.
+# 2. Chat checkpoints (the "very important" request): editing an older
+#    message or deleting a pair no longer destroys the removed tail. It is
+#    snapshotted to localStorage per chat (media-compacted, 8 per chat,
+#    14 days) and restorable from a new checkpoint bar above the composer or
+#    the Undo action on the rewind toast. Restoring swaps the tail after the
+#    anchor back in, re-inserts the deleted rows into the cloud / guest
+#    store, renumbers positions, and saves whatever it replaced as a new
+#    checkpoint — the rewind stays reversible in both directions.
+# 3. The long-press haptics call now uses the same safe vibrate cast as the
+#    toast helper (some lib.dom versions flagged the bare call).
+
+diff --git a/src/routes/app.tsx b/src/routes/app.tsx
+index 42eeea7..70fa27c 100644
+--- a/src/routes/app.tsx
++++ b/src/routes/app.tsx
+@@ -1,5 +1,5 @@
+ import { createFileRoute } from "@tanstack/react-router";
+-import { createContext, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
++import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+ import { createPortal } from "react-dom";
+ import { AnimatePresence, motion } from "motion/react";
+ import { makeT, localeFor, readStoredLang, syncDocumentLang, useLang, type LangCode as I18nLang } from "@/lib/i18n";
+@@ -367,6 +367,97 @@ function compactVariantsForStorage(variants: ChatMessageVariant[]): ChatMessageV
+   }
+ }
+ 
++/* ==================== Chat checkpoints (reversible rewinds) ====================
++   Editing an older message or deleting a pair used to destroy the whole tail
++   of the conversation permanently — there was no way back. The removed tail
++   is now snapshotted to localStorage as a per-chat checkpoint (media
++   compacted) and can be restored from the checkpoint bar above the composer
++   or from the Undo action on the rewind toast. Restoring swaps the tail after
++   the anchor point back in; whatever it replaces is itself saved as a new
++   checkpoint, so every rewind stays reversible in both directions. */
++
++const CHECKPOINTS_KEY = "igseek:chat_checkpoints_v1";
++const MAX_CHECKPOINTS_PER_CHAT = 8;
++const MAX_CHECKPOINT_AGE_MS = 14 * 24 * 60 * 60 * 1000;
++const MAX_CHECKPOINT_MESSAGES = 300;
++const MAX_CHECKPOINT_CHARS = 700_000;
++
++type ChatCheckpoint = {
++  id: string;
++  chatId: string;
++  createdAt: number;
++  reason: "edit" | "delete" | "restore";
++  anchorIndex: number;
++  preview: string;
++  messages: ChatMessage[];
++};
++
++function readChatCheckpoints(): ChatCheckpoint[] {
++  try {
++    const raw = window.localStorage.getItem(CHECKPOINTS_KEY);
++    const parsed: unknown = raw ? JSON.parse(raw) : null;
++    if (!Array.isArray(parsed)) return [];
++    const now = Date.now();
++    return parsed.filter(
++      (cp): cp is ChatCheckpoint =>
++        Boolean(cp) &&
++        typeof (cp as ChatCheckpoint).id === "string" &&
++        typeof (cp as ChatCheckpoint).chatId === "string" &&
++        Array.isArray((cp as ChatCheckpoint).messages) &&
++        now - ((cp as ChatCheckpoint).createdAt || 0) < MAX_CHECKPOINT_AGE_MS,
++    );
++  } catch {
++    return [];
++  }
++}
++
++function writeChatCheckpoints(list: ChatCheckpoint[]): void {
++  try {
++    window.localStorage.setItem(CHECKPOINTS_KEY, JSON.stringify(list));
++  } catch {
++    // Quota exceeded: drop the oldest half and retry once.
++    try {
++      window.localStorage.setItem(CHECKPOINTS_KEY, JSON.stringify(list.slice(Math.floor(list.length / 2))));
++    } catch {}
++  }
++}
++
++function compactCheckpointMessages(source: ChatMessage[]): ChatMessage[] {
++  const stripInlineImages = (list: ChatMessage[]) =>
++    list.map((m) => ({
++      ...m,
++      content:
++        typeof m.content === "string"
++          ? m.content.replace(/!\[[^\]]*\]\(data:image\/[a-z+.-]+;base64,[A-Za-z0-9+/=]+\)/g, "_[изображение]_")
++          : m.content,
++    }));
++  const stripMedia = (list: ChatMessage[]) =>
++    stripInlineImages(list).map((m) => ({ ...m, images: undefined, webImages: undefined }));
++  let list: ChatMessage[] = source.slice(-MAX_CHECKPOINT_MESSAGES).map((m) => ({ ...m }));
++  try {
++    if (JSON.stringify(list).length > MAX_CHECKPOINT_CHARS) list = stripInlineImages(list);
++    if (JSON.stringify(list).length > MAX_CHECKPOINT_CHARS) list = stripMedia(list);
++    while (list.length > 1 && JSON.stringify(list).length > MAX_CHECKPOINT_CHARS) {
++      list = list.slice(1);
++    }
++  } catch {}
++  return list;
++}
++
++function saveChatCheckpoint(input: Omit<ChatCheckpoint, "id">): ChatCheckpoint | null {
++  if (!Array.isArray(input.messages) || input.messages.length === 0) return null;
++  const cp: ChatCheckpoint = {
++    ...input,
++    id: `cp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
++    messages: compactCheckpointMessages(input.messages),
++  };
++  if (!cp.messages.length) return null;
++  const all = readChatCheckpoints();
++  const forChat = all.filter((c) => c.chatId === input.chatId).slice(-(MAX_CHECKPOINTS_PER_CHAT - 1));
++  writeChatCheckpoints([...all.filter((c) => c.chatId !== input.chatId), ...forChat, cp]);
++  return cp;
++}
++
+ async function compressImageDataUrlIfNeeded(dataUrl: string, maxChars = 200_000): Promise<string> {
+   if (
+     typeof window === "undefined" ||
+@@ -698,6 +789,18 @@ function Index() {
+     (activeChatId && generatingChatIds.has(activeChatId)) ||
+     messages.some((m) => streamingMsgIds.has(m.id)),
+   );
++  // Chat checkpoints: rewinds from message edits / deletions / restores are
++  // snapshot-able and restorable (see the Chat checkpoints block above).
++  const [chatCheckpoints, setChatCheckpoints] = useState<ChatCheckpoint[]>(() => readChatCheckpoints());
++  const activeChatCheckpoints = useMemo(
++    () => chatCheckpoints.filter((c) => c.chatId === activeChatId).slice(-6).reverse(),
++    [chatCheckpoints, activeChatId],
++  );
++  const refreshChatCheckpoints = useCallback(() => setChatCheckpoints(readChatCheckpoints()), []);
++  useEffect(() => {
++    refreshChatCheckpoints();
++  }, [activeChatId, refreshChatCheckpoints]);
++
+   const [activeEngineChatId, setActiveEngineChatId] = useState<string | null>(null);
+   const activeEngineChatIdRef = useRef<string | null>(null);
+   useEffect(() => {
+@@ -2267,9 +2370,23 @@ function Index() {
+               m.content.includes("Failed to get a response"))
+           ),
+       );
++      // Long chats: the bundled /api/chat schema caps `messages` at 50 TOTAL
++      // and the serverless platform rejects bodies over ~4.5 MB BEFORE the
++      // server-side normalizer can clamp anything — long chats used to die
++      // with a bare 400/413 exactly when the user tried to regenerate or
++      // retry an edit. The model layer never reads more than the last 24/10
++      // turns, so the payload is trimmed client-side to the same shape the
++      // server normalizer produces (system blocks first, then the most
++      // recent turns). Every downstream index (recent-image keeping,
++      // previous-image scan) runs on this trimmed list, so the payload and
++      // its indexes stay mutually consistent.
++      const payloadSystem = filteredHistory.filter((m) => m.role === "system");
++      const payloadRest = filteredHistory.filter((m) => m.role !== "system");
++      const payloadRestBudget = Math.max(0, 50 - Math.min(payloadSystem.length, 10));
++      const payloadHistory = [...payloadSystem.slice(0, 10), ...payloadRest.slice(-payloadRestBudget)];
+       let previousGeneratedImage: { dataUrl: string; messageIndex: number } | undefined;
+-      for (let i = filteredHistory.length - 1; i >= 0; i -= 1) {
+-        const imgs = filteredHistory[i].images;
++      for (let i = payloadHistory.length - 1; i >= 0; i -= 1) {
++        const imgs = payloadHistory[i].images;
+         if (imgs && imgs.length > 0) {
+           const lastImg = imgs[imgs.length - 1];
+           if (lastImg?.dataUrl?.startsWith("data:image/")) {
+@@ -2278,7 +2395,7 @@ function Index() {
+           }
+         }
+       }
+-      const recentUserTextForPayload = filteredHistory
++      const recentUserTextForPayload = payloadHistory
+         .slice(-3)
+         .map((m) => (typeof m.content === "string" ? m.content.slice(0, 600) : ""))
+         .join("\n");
+@@ -2309,11 +2426,49 @@ function Index() {
+         }
+         chatLibraryPayload = buildChatLibraryPayload(unifiedLibItems, { metadataOnly: false });
+       }
+-      const userImgMsgIndexes = filteredHistory
++      // Mirror the server-side per-item caps and enforce a total library
++      // budget client-side. Oversized request bodies are rejected (413) by
++      // the serverless platform BEFORE the server normalizer can clamp
++      // anything, so each item is clamped to the schema caps here and the
++      // heaviest items are dropped, largest first, under a 2.4 MB budget
++      // (leaving room for messages, attachments and JSON overhead under the
++      // 4.5 MB platform limit).
++      chatLibraryPayload = chatLibraryPayload.map((file) => {
++        const next: Record<string, unknown> = { ...(file as Record<string, unknown>) };
++        if (typeof next.content === "string" && next.content.length > 500_000) {
++          next.content = next.content.slice(0, 500_000);
++        }
++        if (typeof next.dataUrl === "string" && next.dataUrl.length > 1_600_000) {
++          delete next.dataUrl;
++        }
++        return next;
++      }) as typeof chatLibraryPayload;
++      const libraryPayloadChars = () =>
++        chatLibraryPayload.reduce(
++          (sum, f) => sum + (f.content?.length ?? 0) + (f.dataUrl?.length ?? 0),
++          0,
++        );
++      const LIBRARY_TOTAL_BUDGET = 2_400_000;
++      if (libraryPayloadChars() > LIBRARY_TOTAL_BUDGET) {
++        const heaviest = [...chatLibraryPayload].sort(
++          (a, b) =>
++            (b.content?.length ?? 0) + (b.dataUrl?.length ?? 0) -
++            ((a.content?.length ?? 0) + (a.dataUrl?.length ?? 0)),
++        );
++        const dropped = new Set<object>();
++        let total = libraryPayloadChars();
++        for (const item of heaviest) {
++          if (total <= LIBRARY_TOTAL_BUDGET) break;
++          total -= (item.content?.length ?? 0) + (item.dataUrl?.length ?? 0);
++          dropped.add(item);
++        }
++        chatLibraryPayload = chatLibraryPayload.filter((f) => !dropped.has(f)) as typeof chatLibraryPayload;
++      }
++      const userImgMsgIndexes = payloadHistory
+         .map((m, i) => (m.role === "user" && typeof m.content === "string" && m.content.includes("data:image/") ? i : -1))
+         .filter((i) => i >= 0);
+       const keepPayloadImages = new Set(userImgMsgIndexes.slice(-3));
+-      const payloadMessages = filteredHistory.map((m, i) => ({
++      const payloadMessages = payloadHistory.map((m, i) => ({
+         role: m.role,
+         content:
+           m.role === "user" && typeof m.content === "string" && m.content.includes("data:image/") && !keepPayloadImages.has(i)
+@@ -3097,6 +3252,21 @@ function Index() {
+     const baseMessages = [...messages.slice(0, idx), editedUser];
+     const keptIds = new Set(baseMessages.map((m) => m.id));
+     const removedIds = messages.slice(idx + 1).map((m) => m.id);
++    // Checkpoint: the tail destroyed by this rewind is snapshotted first, so
++    // the user can always get it back ("вернуться к чекпоинту") from the
++    // toast below or from the checkpoint bar above the composer.
++    let rewindCheckpoint: ChatCheckpoint | null = null;
++    if (activeChatId && removedIds.length > 0) {
++      rewindCheckpoint = saveChatCheckpoint({
++        chatId: activeChatId,
++        createdAt: Date.now(),
++        reason: "edit",
++        anchorIndex: idx + 1,
++        preview: trimmed.slice(0, 140),
++        messages: messages.slice(idx + 1),
++      });
++      if (rewindCheckpoint) setChatCheckpoints(readChatCheckpoints());
++    }
+     const receipt: PromptReceipt | null = null;
+     activeChatReceiptRef.current = null;
+ 
+@@ -3136,6 +3306,23 @@ function Index() {
+       setGeneratingChatIds((prev) => new Set(prev).add(activeChatId));
+     }
+     setMessages([...baseMessages, assistantMsg]);
++    if (rewindCheckpoint) {
++      const cpId = rewindCheckpoint.id;
++      toast.success(
++        lang === "ru" ? "Чат отмотан к правке — хвост сохранён в чекпоинт" : "Chat rewound to your edit — the tail is saved as a checkpoint",
++        {
++          description:
++            lang === "ru"
++              ? `${rewindCheckpoint.messages.length} сообщ. · вернуть можно из плашки «Чекпоинты»`
++              : `${rewindCheckpoint.messages.length} message(s) · restorable from the Checkpoints bar`,
++          action: {
++            label: lang === "ru" ? "Вернуть хвост" : "Undo rewind",
++            onClick: () => void restoreChatCheckpoint(cpId),
++          },
++          duration: 12_000,
++        },
++      );
++    }
+ 
+     let editPreSavePromise: Promise<void> | undefined;
+     if (user && activeChatId) {
+@@ -3298,6 +3485,131 @@ function Index() {
+     toast.success(lang === "ru" ? `Выбран вариант #${variantIdx + 1}` : `Selected version #${variantIdx + 1}`);
+   };
+ 
++  // Restore a chat checkpoint: swaps the tail after the anchor point back in.
++  // Whatever it replaces (messages sent after the rewind, a newer restore…)
++  // is captured as a new checkpoint first, so the operation is reversible.
++  // Rows deleted by the original rewind are re-inserted into the cloud /
++  // guest store and the whole chat's positions are renumbered.
++  const restoreChatCheckpoint = async (cpId: string) => {
++    const cp = readChatCheckpoints().find((c) => c.id === cpId);
++    if (!cp) return;
++    if (cp.chatId !== activeChatId) {
++      toast.error(lang === "ru" ? "Чекпоинт принадлежит другому чату" : "This checkpoint belongs to another chat");
++      return;
++    }
++    if (isSending) {
++      toast.info(lang === "ru" ? "Дождитесь завершения генерации" : "Wait for the current reply to finish first");
++      return;
++    }
++
++    const current = messages;
++    const anchor = Math.min(Math.max(cp.anchorIndex, 0), current.length);
++    const divergence = current.slice(anchor);
++    if (divergence.length > 0) {
++      saveChatCheckpoint({
++        chatId: cp.chatId,
++        createdAt: Date.now(),
++        reason: "restore",
++        anchorIndex: anchor,
++        preview: (divergence[0]?.content || "").slice(0, 140),
++        messages: divergence,
++      });
++    }
++    const restored = cp.messages.map((m) => ({ ...m }));
++    for (const m of restored) {
++      // The rewind marked these ids as discarded so storage snapshots drop
++      // them; restoring un-discards them first.
++      discardedMsgIdsRef.current.delete(m.id);
++      pendingLocalMsgIdsRef.current.delete(m.id);
++    }
++    const nextMessages = [...current.slice(0, anchor), ...restored];
++    setMessages(nextMessages);
++    writeChatCheckpoints(readChatCheckpoints().filter((c) => c.id !== cpId));
++    setChatCheckpoints(readChatCheckpoints());
++
++    if (user && activeChatId) {
++      const nowIso = new Date().toISOString();
++      try {
++        if (isGuest || user.id === GUEST_ID) {
++          const store = readGuestStore();
++          const existing = (store.messages[activeChatId] ?? []).filter(
++            (m) => !restored.some((r) => r.id === m.id),
++          );
++          const merged: Array<GuestStoredMessage> = [
++            ...existing,
++            ...restored.map((m, i) => ({
++              id: m.id,
++              role: m.role,
++              content: m.content ?? "",
++              created_at: nowIso,
++              reasoning: m.reasoning ?? undefined,
++              artifacts: m.artifacts ?? undefined,
++              images: m.images ?? undefined,
++              webImages: m.webImages ?? undefined,
++              calendarEvents: m.calendarEvents ?? undefined,
++              taskEvents: m.taskEvents ?? undefined,
++              gmailEvents: m.gmailEvents ?? undefined,
++              refusals: m.refusals ?? undefined,
++              tabTransitions: m.tabTransitions ?? undefined,
++              memorySaved: m.memorySaved ?? undefined,
++              variants: m.variants ?? undefined,
++              activeVariantIndex: typeof m.activeVariantIndex === "number" ? m.activeVariantIndex : undefined,
++              position: anchor + i,
++            })),
++          ];
++          merged.sort((a, b) => a.position - b.position);
++          merged.forEach((m, i) => { m.position = i; });
++          store.messages[activeChatId] = merged;
++          store.chats = store.chats.map((c) => (c.id === activeChatId ? { ...c, updated_at: nowIso } : c));
++          writeGuestStore(store);
++        } else {
++          const rows = nextMessages.map((m, i) => ({
++            id: m.id,
++            chat_id: activeChatId,
++            user_id: user.id,
++            role: m.role,
++            content: m.content ?? "",
++            reasoning: m.reasoning ?? null,
++            artifacts: (m.artifacts as unknown as Json) ?? null,
++            images: (m.images as unknown as Json) ?? null,
++            web_images: (m.webImages as unknown as Json) ?? null,
++            calendar_events: (m.calendarEvents as unknown as Json) ?? null,
++            task_events: (m.taskEvents as unknown as Json) ?? null,
++            gmail_events: (m.gmailEvents as unknown as Json) ?? null,
++            refusals: (m.refusals as unknown as Json) ?? null,
++            tab_transitions: (m.tabTransitions as unknown as Json) ?? null,
++            memory_saved: m.memorySaved ?? null,
++            variants: (m.variants as unknown as Json) ?? null,
++            active_variant_index: typeof m.activeVariantIndex === "number" ? m.activeVariantIndex : null,
++            position: i,
++          }));
++          const restorableRows = rows.filter((r) => restored.some((x) => x.id === r.id));
++          if (restorableRows.length > 0) {
++            const { error: upsertErr } = await supabase.from("chat_messages").upsert(restorableRows);
++            if (upsertErr) console.error("Checkpoint restore upsert error:", upsertErr);
++          }
++          await Promise.all(
++            rows.map((r) =>
++              supabase
++                .from("chat_messages")
++                .update({ position: r.position })
++                .eq("id", r.id)
++                .then(() => undefined, () => undefined),
++            ),
++          );
++          await supabase.from("chats").update({ updated_at: nowIso }).eq("id", activeChatId);
++        }
++      } catch (e) {
++        console.error("Checkpoint restore persistence error:", e);
++      }
++    }
++    toast.success(
++      lang === "ru"
++        ? `Чекпоинт восстановлен (${restored.length} сообщ.)`
++        : `Checkpoint restored (${restored.length} message(s))`,
++    );
++  };
++
+   const deleteMessage = async (msgId: string) => {
+     const idx = messages.findIndex((m) => m.id === msgId);
+     if (idx < 0) return;
+@@ -3326,8 +3638,33 @@ function Index() {
+       pendingLocalMsgIdsRef.current.delete(id);
+       discardedMsgIdsRef.current.add(id);
+     }
++    // Checkpoint: the deleted pair is snapshotted so the deletion stays
++    // reversible (one-click Undo, plus the checkpoint bar above the composer).
++    let deleteCheckpoint: ChatCheckpoint | null = null;
++    if (activeChatId) {
++      const anchor = messages.findIndex((m) => m.id === ids[0]);
++      deleteCheckpoint = saveChatCheckpoint({
++        chatId: activeChatId,
++        createdAt: Date.now(),
++        reason: "delete",
++        anchorIndex: anchor < 0 ? messages.length - ids.length : anchor,
++        preview: (target.content || "").slice(0, 140),
++        messages: messages.filter((m) => ids.includes(m.id)),
++      });
++      if (deleteCheckpoint) setChatCheckpoints(readChatCheckpoints());
++    }
+     const nextMessages = messages.filter((m) => !ids.includes(m.id));
+     setMessages(nextMessages);
++    if (deleteCheckpoint) {
++      const cpId = deleteCheckpoint.id;
++      toast.success(lang === "ru" ? "Сообщение удалено — сохранено в чекпоинт" : "Message deleted — kept in a checkpoint", {
++        action: {
++          label: lang === "ru" ? "Вернуть" : "Undo",
++          onClick: () => void restoreChatCheckpoint(cpId),
++        },
++        duration: 12_000,
++      });
++    }
+     if (user && activeChatId) {
+       if (isGuest) {
+         const store = readGuestStore();
+@@ -4432,6 +4769,27 @@ function Index() {
+             </AnimatePresence>
+ 
+             <div className="mx-auto w-full max-w-3xl">
++              {activeChatCheckpoints.length > 0 && (
++                <div className="mb-2 flex items-center gap-1.5 overflow-x-auto text-[11px]">
++                  <span className="shrink-0 flex items-center gap-1 font-medium text-zinc-500 dark:text-zinc-400">
++                    <HistoryIcon className="h-3 w-3" />
++                    {t("Checkpoints")}
++                  </span>
++                  {activeChatCheckpoints.map((cp) => (
++                    <button
++                      key={cp.id}
++                      type="button"
++                      onClick={() => void restoreChatCheckpoint(cp.id)}
++                      title={cp.preview || undefined}
++                      className="shrink-0 flex items-center gap-1 rounded-full border border-zinc-200/90 dark:border-white/[0.12] bg-white/85 dark:bg-white/[0.06] px-2 py-0.5 text-zinc-600 dark:text-zinc-300 hover:border-[var(--brand-border)] hover:text-zinc-900 dark:hover:text-white transition-colors cursor-pointer"
++                    >
++                      <span>{new Date(cp.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>
++                      <span className="opacity-60">·</span>
++                      <span>{cp.messages.length}</span>
++                    </button>
++                  ))}
++                </div>
++              )}
+               <LongTextModal
+                 isOpen={composerLongTextOpen}
+                 title={t("Message text")}
+@@ -7683,7 +8041,10 @@ const MessageBubble = memo(function MessageBubble({
+     } catch {
+     }
+     try {
+-      navigator.vibrate?.(12);
++      // Same safe cast as the toast haptics helper above: some lib.dom
++      // versions (and Android WebViews) disagree on whether vibrate is
++      // optional, and `tsc --noEmit` flagged the bare call.
++      (navigator as Navigator & { vibrate?: (pattern: number | number[]) => boolean }).vibrate?.(12);
+     } catch {
+     }
+     backdropArmedRef.current = false;
