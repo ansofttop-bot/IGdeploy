@@ -11,8 +11,12 @@ android {
         applicationId "com.igseek.app"
         minSdk 24
         targetSdk 34
-        versionCode 2
-        versionName "2.0.0-webview"
+        // 3: build rerun — wrapper stays a thin WebView shell over the live
+        // site (https://i-gdeploy-luan.vercel.app, see
+        // res/values/strings.xml); all UI updates ship through the web build,
+        // not the APK.
+        versionCode 3
+        versionName "2.0.1-webview"
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
     }
