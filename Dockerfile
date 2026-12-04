@@ -16,7 +16,13 @@ COPY package.json package-lock.json* ./
 RUN npm install --no-audit --no-fund
 
 COPY . .
-RUN npm run build
+
+# Apply queued patches (patches/*.patch) before building, same as the Vercel
+# pipeline: src/routes/app.tsx (~628 KB) is maintained through the queued-patch
+# pipeline, so every deploy target must run the applier or the Docker image
+# would ship a bundle without the queued changes. The script skips (never
+# fails) patches that no longer apply and always exits 0.
+RUN bash scripts/apply-queued-patches.sh && npm run build
 
 FROM node:22-slim AS runner
 WORKDIR /app
