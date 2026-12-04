@@ -59,6 +59,11 @@
 
 /* ==================== Apple Liquid Glass Surfaces (Desktop + Mobile) ==================== */
 
+/* Note: .apk-tools-menu-content is intentionally NOT in these lists — it is a
+   popover, not scenery. The translucent glass gradient let the welcome text
+   bleed through the open "+" sheet and made it read as a floating, broken
+   icon rail; index.css owns its solid surface (and the APK sheet keeps
+   apk-shell.css). */
 .igseek-visual-shell :is(
   .glass-card,
   .glass-composer,
@@ -66,8 +71,7 @@
   nav,
   aside,
   main > header,
-  .apk-dock-panel,
-  .apk-tools-menu-content
+  .apk-dock-panel
 ) {
   background: linear-gradient(
     135deg,
@@ -91,8 +95,7 @@
   nav,
   aside,
   main > header,
-  .apk-dock-panel,
-  .apk-tools-menu-content
+  .apk-dock-panel
 ) {
   background: linear-gradient(
     135deg,
@@ -246,49 +249,54 @@
 
 /* ==================== Liquid Metal Logo (Light + Dark, Desktop + Mobile) ==================== */
 
+/* Softened chrome: the original stops hit #f4f4f5/#d4d4d8 full-white flashes
+   against near-black — a blown-out specular that read as glare ("едкие
+   отражения"). The sweep now stays in the mid-gray band (#a1a1aa ceiling),
+   moves slower and drops a lighter shadow, so the mark still reads as liquid
+   metal without hurting the eyes. */
 .igseek-visual-shell .logo-mark {
   background-color: transparent !important;
   background-image: linear-gradient(
     120deg,
-    #09090b 0%,
-    #3f3f46 18%,
-    #f4f4f5 32%,
-    #18181b 46%,
-    #d4d4d8 62%,
-    #52525b 78%,
-    #09090b 100%
+    #18181b 0%,
+    #52525b 22%,
+    #a1a1aa 40%,
+    #3f3f46 54%,
+    #8e8e96 70%,
+    #3f3f46 86%,
+    #18181b 100%
   ) !important;
   background-size: 260% 260% !important;
   background-position: 0% 50%;
-  filter: drop-shadow(0 6px 14px rgb(15 23 42 / 0.18));
-  animation: igseek-liquid-chrome 6.5s ease-in-out infinite alternate;
+  filter: drop-shadow(0 4px 10px rgb(15 23 42 / 0.12));
+  animation: igseek-liquid-chrome 10s ease-in-out infinite alternate;
 }
 
 .dark .igseek-visual-shell .logo-mark {
   background-image: linear-gradient(
     120deg,
-    #f8fafc 0%,
+    #d8dde3 0%,
     var(--brand) 22%,
-    #ffffff 38%,
+    #c9ced4 38%,
     #3f3f46 52%,
     var(--brand-glow) 68%,
-    #e4e4e7 84%,
-    #ffffff 100%
+    #a8adb5 84%,
+    #d8dde3 100%
   ) !important;
-  filter: drop-shadow(0 6px 18px var(--brand-glow-shadow));
+  filter: drop-shadow(0 5px 14px var(--brand-glow-shadow));
 }
 
-/* Keep tiny inline nav/button icons crisp and readable */
+/* Keep tiny inline nav/button icons crisp, readable and calm */
 .igseek-visual-shell nav .logo-mark,
 .igseek-visual-shell button .logo-mark,
 .igseek-visual-shell a .logo-mark {
   filter: none;
-  animation-duration: 9s;
+  animation-duration: 14s;
 }
 
 /* Hero atmospheric aura visible in both Light and Dark themes */
 .igseek-visual-shell .hero-logo-glow {
-  opacity: 0.52 !important;
+  opacity: 0.38 !important;
   pointer-events: none;
   background-image:
     radial-gradient(ellipse at 30% 35%, var(--brand-soft), transparent 62%),
@@ -324,8 +332,7 @@ html[data-lg-refract='on'] .igseek-visual-shell :is(
   nav,
   aside,
   main > header,
-  .apk-dock-panel,
-  .apk-tools-menu-content
+  .apk-dock-panel
 ) {
   -webkit-backdrop-filter: url(#igseek-liquid-glass-refract) blur(18px) saturate(185%) !important;
   backdrop-filter: url(#igseek-liquid-glass-refract) blur(18px) saturate(185%) !important;
@@ -338,8 +345,7 @@ html.dark[data-lg-refract='on'] .igseek-visual-shell :is(
   nav,
   aside,
   main > header,
-  .apk-dock-panel,
-  .apk-tools-menu-content
+  .apk-dock-panel
 ) {
   -webkit-backdrop-filter: url(#igseek-liquid-glass-refract) blur(20px) saturate(190%) !important;
   backdrop-filter: url(#igseek-liquid-glass-refract) blur(20px) saturate(190%) !important;
@@ -431,4 +437,81 @@ html.dark[data-lg-refract='on'] .igseek-visual-shell :is(
   box-shadow: none !important;
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
+}
+
+/* ==================== Stage-3: readability & glare polish (CSS-only) ==================== */
+
+/* All stage-3 fixes are pure CSS: app.tsx is ~630 KB and cannot travel through
+   the GitHub API tooling in one payload, so the DOM stays on the remote HEAD
+   and every adjustment hooks existing classes. */
+
+/* --- Welcome wordmark: the hero showed the fox mark with no app name ------- */
+
+/* The only .logo-mark at h-20 (web) / h-16 (apk) is the welcome hero mark; its
+   wrapper flips to a column and gains an ::after "IGseek" lockup under the
+   fox (the sidebar logo is h-7, the model mark h-4, the landing logo has no
+   size utility — none of them match). */
+html.web-shell .igseek-app-layer div:has(> .logo-mark.h-20),
+html.apk-shell .igseek-app-layer div:has(> .logo-mark.h-16) {
+  flex-direction: column;
+  gap: 8px;
+}
+
+html.web-shell .igseek-app-layer div:has(> .logo-mark.h-20)::after,
+html.apk-shell .igseek-app-layer div:has(> .logo-mark.h-16)::after {
+  content: "IGseek";
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  line-height: 1;
+  color: var(--foreground);
+  opacity: 0.96;
+}
+
+/* --- Pale text: one zinc step darker where the glass washes contrast out --- */
+
+/* Composer placeholders (were zinc-400 light / zinc-500 dark). */
+.igseek-app-layer .igseek-chat-composer textarea::placeholder {
+  color: #71717a !important;
+}
+html.dark .igseek-app-layer .igseek-chat-composer textarea::placeholder {
+  color: #a1a1aa !important;
+}
+
+/* Welcome subtitle (the <p> after the font-display hero heading). */
+.igseek-app-layer h1.font-display + p {
+  color: #3f3f46 !important;
+}
+html.dark .igseek-app-layer h1.font-display + p {
+  color: #d4d4d8 !important;
+}
+
+/* Suggestion card label (zinc-800 -> zinc-900) and hint (zinc-500 -> zinc-600). */
+.igseek-app-layer .apk-native-suggestions .apk-native-prompt > span:last-child > span:first-child {
+  color: #18181b !important;
+}
+.igseek-app-layer .apk-native-suggestions .apk-native-prompt > span:last-child > span + span {
+  color: #52525b !important;
+}
+html.dark .igseek-app-layer .apk-native-suggestions .apk-native-prompt > span:last-child > span:first-child {
+  color: #f4f4f5 !important;
+}
+html.dark .igseek-app-layer .apk-native-suggestions .apk-native-prompt > span:last-child > span + span {
+  color: #a1a1aa !important;
+}
+
+/* Message meta rows: timestamp/action footers under bubbles (both variants,
+   zinc-400/500 -> zinc-600) and the "Thinking" reasoning header
+   (zinc-600 -> zinc-700). */
+.igseek-app-layer .apk-chat-feed [class*="pl-1"][class*="text-[11px]"] {
+  color: #52525b !important;
+}
+html.dark .igseek-app-layer .apk-chat-feed [class*="pl-1"][class*="text-[11px]"] {
+  color: #d4d4d8 !important;
+}
+.igseek-app-layer .apk-chat-feed button[class*="text-[12px]"][class*="font-medium"] {
+  color: #3f3f46 !important;
+}
+html.dark .igseek-app-layer .apk-chat-feed button[class*="text-[12px]"][class*="font-medium"] {
+  color: #e4e4e7 !important;
 }
