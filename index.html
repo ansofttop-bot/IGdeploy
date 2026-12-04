@@ -51,7 +51,7 @@
     <script>
       (function () {
         try {
-          var BUILD_ID = 'igseek-2026-12-04-stage6';
+          var BUILD_ID = 'igseek-2026-12-04-stage7';
           var KEY = 'igseek:build_id';
           var prev = null;
           try { prev = window.localStorage.getItem(KEY); } catch (e) {}
@@ -76,6 +76,153 @@
               }).catch(function () {});
             }
           } catch (e) {}
+        } catch (e) {}
+      })();
+    </script>
+    <!--
+      Stage 7: /api/sync backup retry queue. Backup writes (chat messages,
+      chats, projects...) used to be one-shot: any failed POST (offline,
+      suspended tab, server hiccup) was lost, so the document lived only in
+      localStorage while the cloud backup missed it — chats synced every
+      other attempt and could look forgotten on reload. Failed /api/sync
+      writes are now captured at the fetch layer and replayed every 30 s,
+      on reconnect and when the tab becomes visible, until the backup
+      accepts them. The original Authorization header is replayed; ops are
+      dropped after 24 h or on permanent 401/403/413 responses (the
+      Firestore reconcile path re-heals those on the next mount).
+      Installed before the app bundle so no write can slip past it.
+    -->
+    <script>
+      (function () {
+        try {
+          if (window.__igseekSyncRetryInstalled) return;
+          window.__igseekSyncRetryInstalled = true;
+          var KEY = 'igseek:cloud_backup_queue_v1';
+          var LIMIT = 200;
+          var MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+          function normalizeHeaders(headers) {
+            if (!headers) return undefined;
+            try {
+              if (typeof Headers !== 'undefined' && headers instanceof Headers) {
+                var obj = {};
+                headers.forEach(function (v, k) { obj[k] = v; });
+                return obj;
+              }
+              if (Array.isArray(headers)) {
+                var obj2 = {};
+                for (var i = 0; i < headers.length; i++) obj2[headers[i][0]] = headers[i][1];
+                return obj2;
+              }
+            } catch (e) {}
+            return headers;
+          }
+
+          function readQueue() {
+            try {
+              var raw = window.localStorage.getItem(KEY);
+              var parsed = raw ? JSON.parse(raw) : null;
+              if (Array.isArray(parsed)) {
+                var now = Date.now();
+                var alive = [];
+                for (var i = 0; i < parsed.length; i++) {
+                  var it = parsed[i];
+                  if (it && it.init && typeof it.init.body === 'string' && now - (it.queuedAt || 0) < MAX_AGE_MS) {
+                    alive.push(it);
+                  }
+                }
+                return alive;
+              }
+            } catch (e) {}
+            return [];
+          }
+
+          function writeQueue(q) {
+            try {
+              if (q.length > LIMIT) q.splice(0, q.length - LIMIT);
+              window.localStorage.setItem(KEY, JSON.stringify(q));
+            } catch (e) {}
+          }
+
+          var draining = false;
+          function drain() {
+            if (draining) return;
+            if (navigator.onLine === false) return;
+            if (!readQueue().length) return;
+            draining = true;
+            var attemptNext = function () {
+              var q = readQueue();
+              if (!q.length) { draining = false; return; }
+              var item = q[0];
+              var replayInit = {
+                method: 'POST',
+                headers: normalizeHeaders(item.init && item.init.headers),
+                body: item.init && item.init.body
+              };
+              fetch(item.url, replayInit).then(function (res) {
+                var q2 = readQueue();
+                if (!res || res.ok) {
+                  q2.shift();
+                  writeQueue(q2);
+                  if (q2.length) { setTimeout(attemptNext, 150); } else { draining = false; }
+                  return;
+                }
+                if (res.status === 401 || res.status === 403 || res.status === 413) {
+                  // Permanent for the stored op: stale token or oversized body.
+                  // Drop it; the Firestore reconcile path re-heals the doc.
+                  q2.shift();
+                  writeQueue(q2);
+                  if (q2.length) { setTimeout(attemptNext, 150); } else { draining = false; }
+                  return;
+                }
+                // Transient failure — stop; the loop retries on the next tick
+                draining = false;
+              }).catch(function () {
+                draining = false;
+              });
+            };
+            attemptNext();
+          }
+
+          var origFetch = window.fetch ? window.fetch.bind(window) : null;
+          if (origFetch) {
+            window.fetch = function (input, init) {
+              var res = origFetch(input, init);
+              try {
+                var url = typeof input === 'string' ? input : (input && input.url) || '';
+                var method = ((init && init.method) || (input && input.method) || 'GET').toUpperCase();
+                if (
+                  url.indexOf('/api/sync') !== -1 &&
+                  method === 'POST' &&
+                  init && typeof init.body === 'string'
+                ) {
+                  var queueIt = function () {
+                    try {
+                      var q = readQueue();
+                      q.push({
+                        url: url,
+                        init: { method: 'POST', headers: normalizeHeaders(init.headers), body: init.body },
+                        queuedAt: Date.now()
+                      });
+                      writeQueue(q);
+                      setTimeout(drain, 2500);
+                    } catch (e) {}
+                  };
+                  res.then(function (r) {
+                    if (!r || (!r.ok && r.status !== 401 && r.status !== 403 && r.status !== 413)) queueIt();
+                  }).catch(queueIt);
+                }
+              } catch (e) {}
+              return res;
+            };
+          }
+
+          window.addEventListener('online', function () { setTimeout(drain, 1000); });
+          document.addEventListener('visibilitychange', function () {
+            if (document.visibilityState === 'visible') setTimeout(drain, 1000);
+          });
+          setInterval(function () { drain(); }, 30000);
+          setTimeout(drain, 5000);
         } catch (e) {}
       })();
     </script>
@@ -185,7 +332,7 @@
             black: { dark: '#71717a', light: '#18181b', filter: 'grayscale(1) brightness(0.75)', soft: 'rgba(113, 113, 122, 0.15)', border: 'rgba(113, 113, 122, 0.35)', activeBg: '#27272a', bubbleBg: '#27272a', shadow: '0 0 16px rgba(113, 113, 122, 0.28)', glow: 'rgba(113, 113, 122, 0.45)', lightSoft: 'rgba(24, 24, 27, 0.08)', lightBorder: 'rgba(24, 24, 27, 0.18)', lightShadow: '0 4px 12px rgba(0, 0, 0, 0.1)', lightGlow: 'rgba(0, 0, 0, 0.15)' },
             emerald: { dark: '#10b981', light: '#059669', filter: 'hue-rotate(130deg) saturate(1.2) brightness(0.95)', soft: 'rgba(16, 185, 129, 0.15)', border: 'rgba(16, 185, 129, 0.35)', activeBg: '#0b2e20', bubbleBg: '#0d3424', shadow: '0 0 16px rgba(16, 185, 129, 0.28)', glow: 'rgba(16, 185, 129, 0.45)', lightSoft: 'rgba(5, 150, 105, 0.10)', lightBorder: 'rgba(5, 150, 105, 0.28)', lightShadow: '0 4px 14px rgba(5, 150, 105, 0.20)', lightGlow: 'rgba(5, 150, 105, 0.30)' },
             blue: { dark: '#3b82f6', light: '#2563eb', filter: 'hue-rotate(215deg) saturate(1.3) brightness(1.05)', soft: 'rgba(59, 130, 246, 0.15)', border: 'rgba(59, 130, 246, 0.35)', activeBg: '#0f2240', bubbleBg: '#112749', shadow: '0 0 16px rgba(59, 130, 246, 0.28)', glow: 'rgba(59, 130, 246, 0.45)', lightSoft: 'rgba(37, 99, 235, 0.10)', lightBorder: 'rgba(37, 99, 235, 0.28)', lightShadow: '0 4px 14px rgba(37, 99, 235, 0.20)', lightGlow: 'rgba(37, 99, 235, 0.30)' },
-            purple: { dark: '#8b5cf6', light: '#7c3aed', filter: 'hue-rotate(260deg) saturate(1.4) brightness(1.1)', soft: 'rgba(139, 92, 246, 0.15)', border: 'rgba(139, 92, 246, 0.35)', activeBg: '#231238', bubbleBg: '#291642', shadow: '0 0 16px rgba(139, 92, 246, 0.28)', glow: 'rgba(139, 92, 246, 0.45)', lightSoft: 'rgba(124, 58, 237, 0.10)', lightBorder: 'rgba(124, 58, 237, 0.28)', lightShadow: '0 4px 14px rgba(124, 58, 237, 0.20)', lightGlow: 'rgba(124, 58, 237, 0.30)' },
+            purple: { dark: '#8b5cf6', light: '#7c3aed', filter: 'hue-rotate(260deg) saturate(1.4) brightness(1.1)', soft: 'rgba(139, 92, 246, 0.15)', border: 'rgba(139, 92, 246, 0.38)', activeBg: '#231238', bubbleBg: '#291642', shadow: '0 0 16px rgba(139, 92, 246, 0.28)', glow: 'rgba(139, 92, 246, 0.45)', lightSoft: 'rgba(124, 58, 237, 0.10)', lightBorder: 'rgba(124, 58, 237, 0.28)', lightShadow: '0 4px 14px rgba(124, 58, 237, 0.20)', lightGlow: 'rgba(124, 58, 237, 0.30)' },
             pink: { dark: '#ec4899', light: '#db2777', filter: 'hue-rotate(320deg) saturate(1.3) brightness(1.05)', soft: 'rgba(236, 72, 153, 0.15)', border: 'rgba(236, 72, 153, 0.35)', activeBg: '#390f23', bubbleBg: '#421229', shadow: '0 0 16px rgba(236, 72, 153, 0.28)', glow: 'rgba(236, 72, 153, 0.45)', lightSoft: 'rgba(219, 39, 119, 0.10)', lightBorder: 'rgba(219, 39, 119, 0.28)', lightShadow: '0 4px 14px rgba(219, 39, 119, 0.20)', lightGlow: 'rgba(219, 39, 119, 0.30)' },
             amber: { dark: '#f59e0b', light: '#d97706', filter: 'hue-rotate(42deg) saturate(1.5) brightness(1.1)', soft: 'rgba(245, 158, 11, 0.15)', border: 'rgba(245, 158, 11, 0.35)', activeBg: '#362106', bubbleBg: '#3d2608', shadow: '0 0 16px rgba(245, 158, 11, 0.28)', glow: 'rgba(245, 158, 11, 0.45)', lightSoft: 'rgba(217, 119, 6, 0.10)', lightBorder: 'rgba(217, 119, 6, 0.28)', lightShadow: '0 4px 14px rgba(217, 119, 6, 0.20)', lightGlow: 'rgba(217, 119, 6, 0.30)' }
           };
