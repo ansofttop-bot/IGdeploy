@@ -174,6 +174,34 @@
         } catch(e) {}
       })();
     </script>
+    <!--
+      Plus-menu outside-click close (stage 4): a pointerdown outside an open
+      tools launcher collapses it — the web ".apk-tools-details--web" popover
+      and the APK shell ".apk-tools-details" sheet. Only summary-backed
+      launchers are affected: the active-chat composer reuses the same
+      <details> force-opened WITHOUT a summary and must stay expanded. Clicks
+      inside the menu never close it. Delegated + capture so it covers
+      React-rendered launchers wherever they appear.
+    -->
+    <script>
+      (function () {
+        try {
+          document.addEventListener('pointerdown', function (event) {
+            try {
+              var openMenus = document.querySelectorAll(
+                'details.apk-tools-details--web[open], details.apk-tools-details[open]'
+              );
+              for (var i = 0; i < openMenus.length; i++) {
+                var menu = openMenus[i];
+                if (!menu.querySelector(':scope > summary')) continue;
+                if (menu.contains(event.target)) continue;
+                menu.removeAttribute('open');
+              }
+            } catch (err) {}
+          }, true);
+        } catch (err) {}
+      })();
+    </script>
   </head>
   <body class="bg-background text-foreground antialiased selection:bg-brand selection:text-white">
     <div id="root"></div>

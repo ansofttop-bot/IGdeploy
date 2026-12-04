@@ -13,6 +13,7 @@ interface BackdropPalette {
 const WHITE: RGB = [255, 255, 255];
 const BLACK: RGB = [0, 0, 0];
 const SKY_TINT: RGB = [214, 234, 252];
+const NEUTRAL: RGB = [128, 130, 138];
 
 function parseColor(raw: string): RGB | null {
   const value = raw.trim();
@@ -30,7 +31,7 @@ function parseColor(raw: string): RGB | null {
       if (!Number.isNaN(r)) return [r, g, b];
     }
   }
-  const m = value.match(/rgba?\((\d+)[,\s]+(\d+)[,\s]+(\d+)/i);
+  const m = value.match(/rgba?(\d+)[,\s]+(\d+)[,\s]+(\d+)/i);
   if (m) return [Number(m[1]), Number(m[2]), Number(m[3])];
   return null;
 }
@@ -50,11 +51,15 @@ function toHex(c: RGB): string {
 /**
  * Derives the three ShaderGradient colors from the live theme tokens
  * (--brand + .dark), so every accent preset (red / emerald / blue / ...) keeps
- * working. Mirrors the palette model of the previous in-house backdrop.
+ * working. Stage 4: the accent is pulled toward a neutral gray before use —
+ * a saturated brand color (the default red) used to paint bright red patches
+ * and blown 3d-light hotspots on the dark theme. The dark palette now holds
+ * no bright color at all, so the glow stays barely visible, desaturated and
+ * even; the CSS layer on top adds the final tone-down.
  */
 function readPalette(): BackdropPalette {
   if (typeof document === 'undefined') {
-    return { color1: '#dce4fb', color2: '#f2dcf5', color3: '#d6eafc', brightness: 1.4 };
+    return { color1: '#dce4fb', color2: '#f2dcf5', color3: '#d6eafc', brightness: 1.2 };
   }
 
   const doc = document.documentElement;
@@ -65,21 +70,22 @@ function readPalette(): BackdropPalette {
 
   const spread = Math.max(brand[0], brand[1], brand[2]) - Math.min(brand[0], brand[1], brand[2]);
   const accent: RGB = spread < 8 ? (isDark ? [70, 82, 150] : [58, 76, 150]) : brand;
+  const muted: RGB = mix(accent, NEUTRAL, isDark ? 0.55 : 0.3);
 
   if (isDark) {
     return {
-      color1: toHex(mix(accent, BLACK, 0.78)),
-      color2: toHex(mix(accent, BLACK, 0.45)),
-      color3: toHex(mix(accent, WHITE, 0.18)),
-      brightness: 1.15,
+      color1: toHex(mix(muted, BLACK, 0.86)),
+      color2: toHex(mix(muted, BLACK, 0.66)),
+      color3: toHex(mix(muted, BLACK, 0.4)),
+      brightness: 0.85,
     };
   }
 
   return {
-    color1: toHex(mix(accent, WHITE, 0.84)),
-    color2: toHex(mix(accent, WHITE, 0.6)),
-    color3: toHex(mix(mix(accent, WHITE, 0.5), SKY_TINT, 0.5)),
-    brightness: 1.45,
+    color1: toHex(mix(muted, WHITE, 0.86)),
+    color2: toHex(mix(muted, WHITE, 0.64)),
+    color3: toHex(mix(mix(muted, WHITE, 0.5), SKY_TINT, 0.5)),
+    brightness: 1.24,
   };
 }
 
@@ -156,14 +162,14 @@ export default function ShaderGradientScene() {
         type="plane"
         animate="on"
         shader="defaults"
-        uSpeed={compact ? 0.24 : 0.32}
-        uStrength={compact ? 2.6 : 3.2}
+        uSpeed={compact ? 0.2 : 0.26}
+        uStrength={compact ? 1.7 : 2.0}
         uDensity={1.1}
         uFrequency={5.5}
         lightType="3d"
         brightness={palette.brightness}
         grain={compact ? 'off' : 'on'}
-        grainBlending={1.6}
+        grainBlending={1.25}
         color1={palette.color1}
         color2={palette.color2}
         color3={palette.color3}

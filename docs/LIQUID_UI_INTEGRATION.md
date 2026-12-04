@@ -199,3 +199,42 @@ toolbar buttons back to 36px inline, wordmark present under the hero logo,
 timestamp/placeholder computed colors, drawer integrity, and VLM screenshot
 reviews of every state. The pre-existing `tsc` error at `app.tsx:620` is
 untouched.
+
+## Stage 4 — calm backdrop, plus-menu outside close, wordmark removal (user feedback)
+
+Fourth user-reported pass, again scoped to the background and the "+" menu.
+The liquid-metal logo mark itself is untouched.
+
+1. **Welcome wordmark removed** — the stage-3 `::after` "IGseek" lockup under
+   the hero logo and its column/gap wrapper rule are deleted from
+   `liquid-enhancements.css`. Text only: the logo mark keeps its stage-3
+   softened chrome and its original layout.
+2. **"+" menu closes on outside click** — a small delegated `pointerdown`
+   (capture) listener in `index.html` collapses open
+   `details.apk-tools-details--web` (web popover) and
+   `details.apk-tools-details` (APK sheet) launchers when the press lands
+   outside the menu. Only summary-backed launchers are affected: the
+   active-chat composer reuses the same `<details>` force-opened WITHOUT a
+   summary and must stay expanded. Clicks inside the menu never close it.
+3. **Detailed but very restrained background effects** — a static, pointer-
+   transparent detail layer on `.igseek-visual-shell::after` (paints above
+   the backdrop canvas at z-index 0, below the app layer at z-index 1):
+   ~4.5–5% fractal-noise film grain, a soft vignette and an ultra-faint
+   diagonal sheen. `forced-colors` removes the layer. The WebGL gradient
+   itself stays the only animated element.
+4. **No more red burn-out** — `ShaderGradientScene.tsx` pulls the accent
+   toward a neutral gray before deriving colors (55% in dark, 30% in light);
+   the dark palette now holds no bright color at all (all three colors are
+   dark mixes of the muted accent, previously `color3` reached
+   `mix(accent, WHITE, 0.18)`); `brightness` 1.15 -> 0.85 (dark) and
+   1.45 -> 1.24 (light), `uStrength` 3.2/2.6 -> 2.0/1.7, `uSpeed`
+   0.32/0.24 -> 0.26/0.2, `grainBlending` 1.6 -> 1.25. CSS additionally
+   tone-downs the canvas (`saturate(0.6) brightness(0.9)` in dark,
+   `saturate(0.78) brightness(0.97)` in light) and desaturates + fades the
+   dark hero aura (0.38 -> 0.24).
+
+Validation: the scene file transpiles cleanly (bun build, syntax pass);
+the palette math is pure RGB mixing and the CSS/HTML changes are additive.
+Pushed without a full local build/QA pass — a visual check of the live
+welcome page (dark theme first) is the follow-up; expected look is a barely-
+visible, desaturated drift with no saturated patches or blown highlights.

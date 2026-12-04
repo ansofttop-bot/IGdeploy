@@ -394,6 +394,9 @@ html.dark[data-lg-refract='on'] .igseek-visual-shell :is(
   .igseek-shader-backdrop {
     display: none;
   }
+  .igseek-visual-shell::after {
+    display: none;
+  }
 }
 
 /* ==================== Readability guards (stage-2 polish) ==================== */
@@ -445,28 +448,11 @@ html.dark[data-lg-refract='on'] .igseek-visual-shell :is(
    the GitHub API tooling in one payload, so the DOM stays on the remote HEAD
    and every adjustment hooks existing classes. */
 
-/* --- Welcome wordmark: the hero showed the fox mark with no app name ------- */
-
-/* The only .logo-mark at h-20 (web) / h-16 (apk) is the welcome hero mark; its
-   wrapper flips to a column and gains an ::after "IGseek" lockup under the
-   fox (the sidebar logo is h-7, the model mark h-4, the landing logo has no
-   size utility — none of them match). */
-html.web-shell .igseek-app-layer div:has(> .logo-mark.h-20),
-html.apk-shell .igseek-app-layer div:has(> .logo-mark.h-16) {
-  flex-direction: column;
-  gap: 8px;
-}
-
-html.web-shell .igseek-app-layer div:has(> .logo-mark.h-20)::after,
-html.apk-shell .igseek-app-layer div:has(> .logo-mark.h-16)::after {
-  content: "IGseek";
-  font-size: 15px;
-  font-weight: 700;
-  letter-spacing: -0.015em;
-  line-height: 1;
-  color: var(--foreground);
-  opacity: 0.96;
-}
+/* --- Welcome wordmark ------------------------------------------------------ */
+/* The stage-3 ::after "IGseek" lockup under the hero logo — and the
+   column/gap wrapper rule that positioned it — were removed on request
+   (text only; the logo mark itself was never touched). The hero wrapper
+   keeps its original layout, and no wordmark rule remains. */
 
 /* --- Pale text: one zinc step darker where the glass washes contrast out --- */
 
@@ -525,4 +511,57 @@ html.apk-shell {
 }
 html.apk-shell.dark {
   --apk-panel-bg: rgba(19, 19, 23, 0.97);
+}
+
+/* ==================== Stage-4: calm, detailed backdrop ==================== */
+
+/* The WebGL scene peaked with saturated brand-red patches and blown 3d-light
+   hotspots on the dark theme ("яркого красного сияния и пересветов"). The
+   palette itself is muted in ShaderGradientScene.tsx (desaturated brand mix,
+   no bright third color, lower brightness/strength). This CSS pass finishes
+   the job on the background only:
+     - a gentle saturate/brightness tone-down on the canvas itself,
+     - a barely-visible detail layer on the shell (::after): fine film grain,
+       a soft vignette and an ultra-faint diagonal sheen.
+   The ::after paints inside the shell's stacking context above the backdrop
+   (z-index 0, later in tree order) and below the app layer (z-index 1), is
+   pointer-transparent and never touches app chrome. Static by design: the
+   live WebGL gradient already carries the motion. */
+
+.igseek-visual-shell .igseek-shader-backdrop {
+  filter: saturate(0.78) brightness(0.97) contrast(0.98);
+}
+
+html.dark .igseek-visual-shell .igseek-shader-backdrop {
+  filter: saturate(0.6) brightness(0.9) contrast(0.97);
+}
+
+.igseek-visual-shell::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background-image:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3CfeComponentTransfer%3E%3CfeFuncA type='linear' slope='0.05' intercept='0'/%3E%3C/feComponentTransfer%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23g)'/%3E%3C/svg%3E"),
+    radial-gradient(115% 85% at 50% 44%, transparent 62%, rgb(0 0 0 / 0.1) 100%),
+    linear-gradient(115deg, rgb(255 255 255 / 0.02) 0%, transparent 42%, transparent 62%, rgb(255 255 255 / 0.014) 100%);
+  background-size: 180px 180px, 100% 100%, 100% 100%;
+  background-repeat: repeat, no-repeat, no-repeat;
+}
+
+html.dark .igseek-visual-shell::after {
+  background-image:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3CfeComponentTransfer%3E%3CfeFuncA type='linear' slope='0.045' intercept='0'/%3E%3C/feComponentTransfer%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23g)'/%3E%3C/svg%3E"),
+    radial-gradient(115% 85% at 50% 44%, transparent 58%, rgb(0 0 0 / 0.16) 100%),
+    linear-gradient(115deg, rgb(216 222 230 / 0.016) 0%, transparent 42%, transparent 62%, rgb(216 222 230 / 0.012) 100%);
+}
+
+/* The dark hero aura is part of the page glow: keep it barely visible and
+   desaturated toward gray (the logo mark itself stays untouched). */
+html.dark .igseek-visual-shell .hero-logo-glow {
+  opacity: 0.24 !important;
+  background-image:
+    radial-gradient(ellipse at 30% 35%, color-mix(in srgb, var(--brand-soft) 62%, transparent), transparent 62%),
+    radial-gradient(ellipse at 70% 65%, color-mix(in srgb, var(--brand-border) 55%, transparent), transparent 65%) !important;
 }
