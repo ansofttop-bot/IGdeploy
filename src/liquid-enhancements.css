@@ -515,3 +515,14 @@ html.dark .igseek-app-layer .apk-chat-feed [class*="pl-1"][class*="text-[11px]"]
 html.dark .igseek-app-layer .apk-chat-feed button[class*="text-[12px]"][class*="font-medium"] {
   color: #e4e4e7 !important;
 }
+
+/* APK tools sheet: raise the dark panel opacity so the WebView sheet fully
+   masks the page behind it (faint headline bleed-through read as a broken,
+   see-through popover). Overrides the --apk-panel-bg tokens from
+   apk-shell.css — this file loads after it, so the later definition wins. */
+html.apk-shell {
+  --apk-panel-bg: rgba(19, 19, 23, 0.97);
+}
+html.apk-shell.dark {
+  --apk-panel-bg: rgba(19, 19, 23, 0.97);
+}

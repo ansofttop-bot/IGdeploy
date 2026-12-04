@@ -141,3 +141,61 @@ artifacts and one one-line source patch therefore stay local for now:
 
 Revert the commits of this stage. Removing the dependency entries from
 `package.json` and regenerating `bun.lock` restores the pre-stage-2 graph.
+
+## Stage 3 — readability & glare polish (user-reported defects)
+
+Follow-up to the stage-2 review, driven by real user screenshots of the
+welcome ("new chat") page and the active dialog. Every change is pure CSS
+(`liquid-enhancements.css`, `index.css`, `apk-shell.css`): `src/routes/app.tsx`
+is a ~630 KB blob that cannot travel through the GitHub API tooling in one
+payload, so the DOM source stays on HEAD and each fix hooks existing classes.
+
+1. **Web "+" tools popover** — the open sheet inherited the stage-2
+   translucent glass gradient (the surface lists included
+   `.apk-tools-menu-content`), so the welcome text bled through and the sheet
+   read as a floating, crooked icon rail with no labels. Now:
+   - `.apk-tools-menu-content` is removed from every glass/refraction
+     `:is()` list in `liquid-enhancements.css`; the popover owns a solid
+     `color-mix(in srgb, var(--background) 97%, transparent)` surface with
+     plain `blur(16px) saturate(160%)` (no displacement filter) and a real
+     border/shadow, defined in `index.css`.
+   - Rows show icon **+ name**: `::after { content: attr(aria-label) }`
+     mirrors the APK sheet labeling, so the menu explains itself instead of
+     six bare icons.
+   - All web launcher rules are scoped to
+     `html.web-shell ... :has(> summary)`. The active-chat composer uses the
+     same `<details>` force-opened without a summary; the previous generic
+     `> button { width:100%; min-height: 42px }` row rule (higher specificity
+     than the `h-8 w-8` utilities) stretched its compact tool buttons into
+     wide crooked pills wrapping into a vertical pile inside the toolbar.
+     With the rules scoped, that variant is a plain inline icon strip again
+     and keeps its utility sizes.
+2. **Missing name** — the welcome hero showed the fox mark with no wordmark.
+   A small `IGseek` lockup is appended under the hero logo via
+   `div:has(> .logo-mark.h-20)::after` (web) / `.h-16` (APK); the sidebar
+   (h-7), model (h-4) and landing marks do not match, so the lockup appears
+   exactly once.
+3. **Pale text** — one zinc step darker on the washed-out glass background:
+   composer placeholders (zinc-400/500 -> 500/400), the welcome subtitle
+   (`h1.font-display + p`, zinc-600 -> zinc-700), suggestion card
+   label/hint, the message footer timestamps
+   (`[class*="pl-1"][class*="text-[11px]"]`, zinc-400/500 -> zinc-600) and
+   the "Thinking" reasoning header (zinc-600 -> zinc-700).
+4. **Logo glare** — the liquid-chrome sweep mixed near-white flashes
+   (`#f4f4f5`, `#d4d4d8`) with near-black stops: a blown-out specular that
+   read as glare. The sweep now stays inside the mid-gray band
+   (`#a1a1aa` ceiling) in light theme, caps dark-theme highlights at
+   `#d8dde3`, animates slower (10s, 14s for inline marks vs 6.5s) and drops
+   a lighter shadow; the hero aura opacity is reduced 0.52 -> 0.38.
+5. **APK sheet opacity** — the dark `--apk-panel-bg` token is overridden
+   0.94 -> 0.97 from `liquid-enhancements.css` (which loads after
+   `apk-shell.css`, so the later definition wins) so the WebView tools
+   sheet fully masks the page behind it.
+
+Validation: live headless-Chromium pass on the Vite dev server
+(welcome, active dialog, dark theme, mobile 390x844, `?runtime=apk`):
+popover computed styles (solid background, 222x38 labeled rows), dialog
+toolbar buttons back to 36px inline, wordmark present under the hero logo,
+timestamp/placeholder computed colors, drawer integrity, and VLM screenshot
+reviews of every state. The pre-existing `tsc` error at `app.tsx:620` is
+untouched.
