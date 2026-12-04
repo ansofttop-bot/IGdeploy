@@ -49,6 +49,13 @@ export default defineConfig(() => {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           navigateFallbackDenylist: [/^\/api\//],
+          // Ship updates the moment they exist: the new service worker skips
+          // the waiting phase, claims every open tab immediately, and stale
+          // precaches from older builds are deleted on activation. Paired
+          // with the build-id purge in index.html.
+          skipWaiting: true,
+          clientsClaim: true,
+          cleanupOutdatedCaches: true,
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,

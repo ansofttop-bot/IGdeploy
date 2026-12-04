@@ -40,6 +40,45 @@
         } catch (e) {}
       })();
     </script>
+    <!--
+      Forced cache reset: this file carries a build id. When a deploy changes
+      it, every RETURNING client purges stale Cache Storage entries and asks
+      the service worker to fetch the new precache in the same load — new UI
+      ships without a manual hard refresh. First visits have nothing stale to
+      purge, so they only store the id. Bump BUILD_ID with every user-visible
+      deploy.
+    -->
+    <script>
+      (function () {
+        try {
+          var BUILD_ID = 'igseek-2026-12-04-stage6';
+          var KEY = 'igseek:build_id';
+          var prev = null;
+          try { prev = window.localStorage.getItem(KEY); } catch (e) {}
+          if (prev === BUILD_ID) return;
+          try { window.localStorage.setItem(KEY, BUILD_ID); } catch (e) {}
+          if (prev === null) return;
+          try {
+            if (window.caches && typeof window.caches.keys === 'function') {
+              window.caches.keys().then(function (keys) {
+                for (var i = 0; i < keys.length; i++) {
+                  window.caches.delete(keys[i]);
+                }
+              }).catch(function () {});
+            }
+          } catch (e) {}
+          try {
+            if (navigator.serviceWorker && navigator.serviceWorker.getRegistrations) {
+              navigator.serviceWorker.getRegistrations().then(function (regs) {
+                for (var i = 0; i < regs.length; i++) {
+                  try { regs[i].update(); } catch (e) {}
+                }
+              }).catch(function () {});
+            }
+          } catch (e) {}
+        } catch (e) {}
+      })();
+    </script>
     <title>IGseek — AI copilot for creators & builders</title>
     <meta name="description" content="IGseek — specialized AI agents, reasoning mode and code artifacts in one chat. Minimalism, speed and depth." />
     <meta name="theme-color" content="#0B0A0A" />
