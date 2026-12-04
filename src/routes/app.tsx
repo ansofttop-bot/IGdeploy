@@ -138,6 +138,10 @@ import {
   Pencil,
   Save,
   Sparkle,
+  ChartSpline,
+  CodeXml,
+  Route as RouteIcon,
+  WandSparkles,
   Copy,
   Heart,
   FileText,
@@ -5159,16 +5163,16 @@ function ChatView({
     if (nativeLayout) {
       const nativePool = isEn
         ? [
-            { icon: TrendingUp, label: "Analyze trends", hint: "in your niche this week", prompt: "Analyze the biggest emerging trends in tech and AI productivity this week", category: "Analytics", color: "bg-[var(--brand-soft)] text-[var(--brand)]" },
-            { icon: Code2, label: "Write clean code", hint: "architecture & edge cases", prompt: "Write a clean TypeScript utility with strong types and edge-case handling", category: "Code", color: "bg-cyan-500/10 text-cyan-600 dark:text-cyan-300" },
-            { icon: Compass, label: "Build a roadmap", hint: "14-day focused plan", prompt: "Create a structured 14-day roadmap to launch a side project from scratch", category: "Planning", color: "bg-blue-500/10 text-blue-600 dark:text-blue-300" },
-            { icon: Sparkles, label: "Brainstorm ideas", hint: "fresh angles & concepts", prompt: "Give me 5 original product ideas that solve real everyday problems", category: "Ideas", color: "bg-purple-500/10 text-purple-600 dark:text-purple-300" },
+            { icon: ChartSpline, label: "Analyze trends", hint: "in your niche this week", prompt: "Analyze the biggest emerging trends in tech and AI productivity this week", category: "Analytics", color: "apk-chip-icon apk-chip-icon--trends" },
+            { icon: CodeXml, label: "Write clean code", hint: "architecture & edge cases", prompt: "Write a clean TypeScript utility with strong types and edge-case handling", category: "Code", color: "apk-chip-icon apk-chip-icon--code" },
+            { icon: RouteIcon, label: "Build a roadmap", hint: "14-day focused plan", prompt: "Create a structured 14-day roadmap to launch a side project from scratch", category: "Planning", color: "apk-chip-icon apk-chip-icon--plan" },
+            { icon: WandSparkles, label: "Brainstorm ideas", hint: "fresh angles & concepts", prompt: "Give me 5 original product ideas that solve real everyday problems", category: "Ideas", color: "apk-chip-icon apk-chip-icon--ideas" },
           ]
         : [
-            { icon: TrendingUp, label: "Объясни просто", hint: "сложные темы на примерах", prompt: "Объясни простыми словами, как работают нейросети и трансформеры", category: "Обучение", color: "bg-[var(--brand-soft)] text-[var(--brand)]" },
-            { icon: Code2, label: "Напиши код", hint: "чисто и с разбором", prompt: "Напиши чистый и современный скрипт с разбором архитектуры и крайних случаев", category: "Код", color: "bg-cyan-500/10 text-cyan-600 dark:text-cyan-300" },
-            { icon: Compass, label: "Составь план", hint: "пошагово с приоритетами", prompt: "Составь пошаговый план запуска IT-проекта на 14 дней с приоритетами", category: "Планирование", color: "bg-blue-500/10 text-blue-600 dark:text-blue-300" },
-            { icon: Sparkles, label: "Придумай идеи", hint: "свежие решения и концепты", prompt: "Предложи 5 свежих идей для продукта, которые реально решают повседневные задачи", category: "Идеи", color: "bg-purple-500/10 text-purple-600 dark:text-purple-300" },
+            { icon: BookOpen, label: "Объясни просто", hint: "сложные темы на примерах", prompt: "Объясни простыми словами, как работают нейросети и трансформеры", category: "Обучение", color: "apk-chip-icon apk-chip-icon--trends" },
+            { icon: CodeXml, label: "Напиши код", hint: "чисто и с разбором", prompt: "Напиши чистый и современный скрипт с разбором архитектуры и крайних случаев", category: "Код", color: "apk-chip-icon apk-chip-icon--code" },
+            { icon: RouteIcon, label: "Составь план", hint: "пошагово с приоритетами", prompt: "Составь пошаговый план запуска IT-проекта на 14 дней с приоритетами", category: "Планирование", color: "apk-chip-icon apk-chip-icon--plan" },
+            { icon: WandSparkles, label: "Придумай идеи", hint: "свежие решения и концепты", prompt: "Предложи 5 свежих идей для продукта, которые реально решают повседневные задачи", category: "Идеи", color: "apk-chip-icon apk-chip-icon--ideas" },
           ];
       setWelcomeChips(nativePool);
       return;
@@ -5566,7 +5570,7 @@ function ChatView({
               className="apk-native-prompt w-full min-w-0 min-h-0 h-12 rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-white/90 hover:bg-zinc-50 dark:bg-[#151518] dark:hover:bg-[#1b1b20] px-3 flex flex-row items-center gap-2.5 transition-colors active:scale-[0.99] group cursor-pointer text-left"
             >
               <span className={`flex h-7 w-7 items-center justify-center rounded-lg shrink-0 ${chip.color}`}>
-                <chip.icon className="h-3.5 w-3.5" />
+                <chip.icon className="h-4 w-4" strokeWidth={1.8} />
               </span>
               <span className="min-w-0 flex-1 text-left">
                 <span className="block truncate text-[12px] leading-tight font-medium text-zinc-800 dark:text-zinc-200">
