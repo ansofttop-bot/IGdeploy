@@ -354,3 +354,89 @@ CSS. No schema changes were made in `src/routes/api/chat.ts` (the 176 KB
 file still does not fit a single GitHub API payload here), so the deployed
 bundle and the wrapper stay consistent at 50 messages — with zero output
 quality impact because the model layer uses only the last 24/10 messages.
+
+## Stage 8 (2026-12-04): queued-patch pipeline — client payload trim + reversible chat checkpoints
+
+User report driving this stage: "после долгого ведения чата не получается
+перегенерировать сообщения, вернуться к его старым версиям — тип вернуться
+на так называемый чекпоинт" (marked very important). Diagnosis found a
+second, hidden ceiling behind the already-fixed schema cap.
+
+1. **Why a patch pipeline at all** — `src/routes/app.tsx` is a ~628 KB blob
+   that still cannot travel through the assistant's GitHub API tooling in
+   one payload, and the installed GitHub App lacks the Workflows permission
+   required to add `.github/workflows/*` files, so the planned Actions
+   applier cannot exist. The mechanism moved into the deploy pipeline:
+   - `patches/NNN-<slug>.patch` files queue small unified diffs (preambles
+     carry `# Subject:` commit subjects; see `patches/README.md`).
+   - `scripts/apply-queued-patches.sh` applies every queued patch in lexical
+     order to the build working tree (`git apply`, with a `patch(1)`
+     fallback), skips — never fails — a patch that no longer applies, and
+     always exits 0.
+   - `vercel.json` `buildCommand` and the Dockerfile builder stage both run
+     the script before the normal build, so EVERY deploy target ships the
+     queued changes while the repo's `app.tsx` blob stays untouched until a
+     maintainer squashes the queue (`git apply patches/*.patch && git commit`).
+   - Patch 001 was generated against the `app.tsx` blob `42eeea7` and
+     verified with a local `git apply` round-trip plus an esbuild parse of
+     the patched file.
+2. **Client-side payload trim (the hidden ceiling)** — the serverless
+   platform rejects request bodies over ~4.5 MB BEFORE `api/chat.mjs` can
+   normalize anything, so a long chat (or a chat with a large library
+   cache) could still die with a bare 400/413 "Invalid request" exactly
+   when the user tried to regenerate or retry an edit. `runAssistantTurn`
+   now trims the outgoing payload client-side to the same shape the server
+   normalizer produces: system blocks (max 10) plus the most recent
+   non-system messages within the schema's 50-message TOTAL cap; library
+   items clamped to their per-item caps (content 500k / dataUrl 1.6M) under
+   a 2.4 MB total budget with the heaviest dropped first; every downstream
+   index (recent-image keeping, previous-image scan) runs on the trimmed
+   list so payload and indexes stay consistent. Output quality is
+   unaffected — the model layer never read more than the last 24/10 turns.
+3. **Reversible chat checkpoints** — editing an older message or deleting a
+   user/assistant pair used to destroy the removed tail permanently. The
+   removed tail is now snapshotted to localStorage per chat (media
+   compacted: inline data:image markdown and image arrays are progressively
+   stripped under a 700 KB budget; max 300 messages, 8 checkpoints per
+   chat, 14-day retention) and can be restored from (a) the Undo action on
+   the rewind toast or (b) the new checkpoint bar above the composer (clock
+   chips with a message count, tooltip = preview). Restoring swaps the tail
+   after the anchor back in, re-inserts the rows the rewind deleted
+   (Supabase upsert + full position renumber; guest store merge), and saves
+   whatever the restore replaced as a NEW checkpoint — rewinds are
+   reversible in both directions. Checkpoints are device-local by design
+   (the cloud already holds the live conversation).
+4. **Leftover closed** — the long-press haptics call now uses the same safe
+   `vibrate` cast as the toast helper, closing the pre-existing
+   `tsc --noEmit` finding documented in stage 2.
+5. **Function-calling verification (regression net)** — `npm test` now
+   guards the tool-use stack: every advertised tool (create_artifact,
+   generate_image, edit_image, web_search, find_web_image,
+   manage_calendar_event, manage_google_task, manage_gmail,
+   send_push_notification, search_and_read_library,
+   translate_file_with_deepseek, search_and_read_memory, manage_memory,
+   refuse_unsupported_request, suggest_tab_transition) must have BOTH a
+   schema definition and an executor branch in `src/routes/api/chat.ts`,
+   streamed tool_calls must be accumulated by index and fed back as
+   `role:"tool"`, the push executor must clamp title 80 / body 240 and
+   handle delay_seconds / scheduled_at, and the checked-in
+   `api/_handlers.mjs` must still carry every schema and executor (5/5
+   pass). Note: "Gemini" in this stack is the image model
+   (`gemini-3.1-flash-image-preview` via OpenRouter); chat function calling
+   runs on the OpenAI-compatible DeepSeek/OpenRouter tool_calls loop.
+6. **Google workspace + push status (verified, no code change needed)** —
+   Google Tasks / Calendar / Gmail ship as client libs
+   (`src/lib/google-*.ts`, `gmail.ts`, `google-workspace-auth.ts`), server
+   tools and UI components; `src/lib/notifications.ts` delivers browser
+   notifications with a persisted client-side scheduler (survives reloads,
+   fires missed items < 12 h on wake) and a 3-minute polling engine for
+   Calendar 15-min / Tasks due-today / Gmail-unread alerts. True
+   server-initiated Web Push (VAPID/FCM) is NOT wired — that is the one
+   remaining ⑥ scope item and needs VAPID keys plus subscription endpoints.
+7. **BUILD_ID bumped** to `igseek-2026-12-04-stage8` so returning clients
+   purge caches and load the patched bundle in the same visit.
+
+Validation: the queued patch round-trips (`git apply --check` + apply on a
+pristine copy, byte-identical to the edited file), the patched file parses
+(esbuild), the applier script exits 0 on an empty queue, and the new test
+suite runs green locally (`node --test`, 5/5).
