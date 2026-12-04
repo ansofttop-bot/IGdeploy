@@ -3802,7 +3802,7 @@ function Index() {
       </aside>
 
       <main className="relative flex-1 flex flex-col min-w-0 h-full overflow-hidden">
-        {!(tab === "chat" && messages.length > 0) && (
+        {tab !== "chat" && (
           <div
             className="apk-native-canvas pointer-events-none absolute inset-0 opacity-[0.035]"
             style={{
@@ -3870,7 +3870,7 @@ function Index() {
                   {MODELS.find((m) => m.id === model)?.name || "IGseek Instinct"}
                 </span>
                 <span
-                  className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${
+                  className={`shrink-0 whitespace-nowrap rounded-full px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${
                     subscriptionState.isPro
                       ? "bg-[var(--brand-soft)] text-[var(--brand)] border border-[var(--brand-border)]"
                       : "bg-zinc-200/70 text-zinc-700 dark:bg-white/10 dark:text-zinc-300"
@@ -3895,7 +3895,7 @@ function Index() {
                       {MODELS.find((m) => m.id === model)?.name || "IGseek Instinct"}
                     </span>
                     <span
-                      className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${
+                      className={`shrink-0 whitespace-nowrap rounded-full px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${
                         subscriptionState.isPro
                           ? "bg-[var(--brand-soft)] text-[var(--brand)] border border-[var(--brand-border)]"
                           : "bg-zinc-200/70 text-zinc-700 dark:bg-white/10 dark:text-zinc-300"
@@ -5301,18 +5301,6 @@ function ChatView({
 
   return (
     <>
-      <div className="pointer-events-none absolute inset-0 overflow-hidden select-none">
-        <div
-          className="absolute inset-0 opacity-[0.03] dark:opacity-[0.04]"
-          style={{
-            backgroundImage:
-              "linear-gradient(to right, currentColor 1px, transparent 1px), linear-gradient(to bottom, currentColor 1px, transparent 1px)",
-            backgroundSize: "44px 44px",
-          }}
-        />
-        <div className="absolute left-1/2 top-14 -translate-x-1/2 w-[340px] h-[220px] rounded-full dark:bg-[var(--brand)]/15 blur-[100px] pointer-events-none" />
-      </div>
-
       <motion.div
         initial={{ opacity: 0, y: 12 }}
         animate={{ opacity: 1, y: 0 }}

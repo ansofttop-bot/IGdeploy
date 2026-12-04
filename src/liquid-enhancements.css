@@ -802,3 +802,188 @@ html.dark .igseek-visual-shell {
     margin-top: 12px !important;
   }
 }
+
+
+/* ============================================================================
+   Stage 9 — welcome screen cleanup (December 2026)
+
+   The mobile welcome screen was still a patchwork: the decorative grid and the
+   live shader gradient painted different brightness bands behind the content,
+   the model badge wrapped ("FR EE"), the starter icon tiles used four unrelated
+   tints, and the disabled send button looked like a different surface than the
+   "+" button. This section is deliberately last in the cascade: it flattens the
+   welcome surface, removes the uneven background layers and keeps every control
+   on one quiet neutral tone.
+   ========================================================================== */
+
+.igseek-visual-shell {
+  --igseek-welcome-icon: #e7e7ea;
+  --igseek-welcome-icon-fg: #18181b;
+}
+
+html.dark .igseek-visual-shell {
+  --igseek-welcome-icon: #26262b;
+  --igseek-welcome-icon-fg: #f4f4f5;
+}
+
+/* No grid / shader bands on phones: one calm background behind every element. */
+@media (max-width: 767px) {
+  .igseek-shader-backdrop {
+    display: none !important;
+  }
+
+  .igseek-app-layer > div.bg-background,
+  .igseek-app-layer main.bg-background,
+  .igseek-app-layer .h-screen.bg-background,
+  .igseek-app-layer .min-h-screen.bg-background {
+    background-color: var(--background) !important;
+  }
+}
+
+.igseek-app-layer main > .apk-native-canvas {
+  display: none !important;
+}
+
+/* Welcome surfaces share exactly one fill, border and shadow state. */
+.igseek-app-layer .apk-chat-welcome :is(.igseek-chat-composer, .apk-native-prompt),
+.igseek-app-layer main div:has(> h1 + p) :is(.igseek-chat-composer, .apk-native-prompt) {
+  background: var(--igseek-flat-surface) !important;
+  background-image: none !important;
+  border-color: var(--igseek-flat-border) !important;
+  box-shadow: none !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
+/* All four starter icons use one neutral tile instead of four pastel tints. */
+.igseek-app-layer .apk-chat-welcome .apk-native-prompt > span:first-child,
+.igseek-app-layer main div:has(> h1 + p) > .apk-native-suggestions .apk-native-prompt > span:first-child {
+  background: var(--igseek-welcome-icon) !important;
+  background-image: none !important;
+  color: var(--igseek-welcome-icon-fg) !important;
+  border: 1px solid var(--igseek-flat-border) !important;
+  box-shadow: none !important;
+}
+
+/* "+" launcher matches the composer surface in both shells. */
+.igseek-app-layer .apk-chat-welcome .apk-tools-details > summary,
+.igseek-app-layer main div:has(> h1 + p) .apk-tools-details > summary {
+  background: var(--igseek-flat-surface) !important;
+  background-image: none !important;
+  border-color: var(--igseek-flat-border) !important;
+  color: var(--foreground) !important;
+  box-shadow: none !important;
+}
+
+/* Disabled send is the same neutral circle as "+" — not a dark, shadowed dot. */
+.igseek-app-layer .apk-chat-welcome form.igseek-chat-composer button[type="submit"]:disabled,
+.igseek-app-layer main div:has(> h1 + p) form.igseek-chat-composer button[type="submit"]:disabled {
+  background: var(--igseek-flat-surface) !important;
+  background-image: none !important;
+  border: 1px solid var(--igseek-flat-border) !important;
+  color: var(--muted-foreground) !important;
+  box-shadow: none !important;
+  opacity: 1 !important;
+}
+
+/* Header controls: same fill as the cards, no stray white/dark islands. */
+.igseek-visual-shell .apk-appbar-leading > button,
+.igseek-visual-shell .apk-appbar-actions > button,
+.igseek-visual-shell .apk-model-selector {
+  background: var(--igseek-flat-surface) !important;
+  background-image: none !important;
+  border-color: var(--igseek-flat-border) !important;
+  box-shadow: none !important;
+}
+
+/* Give the model name room and never let the plan badge wrap. */
+html.apk-shell .apk-model-selector {
+  max-width: min(62vw, 230px) !important;
+  gap: 6px;
+  padding-inline: 9px;
+  font-size: 11.5px;
+}
+
+html.apk-shell .apk-model-selector > span.truncate {
+  min-width: 0;
+  max-width: none;
+}
+
+html.apk-shell .apk-model-selector > span[class*="rounded-full"] {
+  white-space: nowrap !important;
+  flex: 0 0 auto;
+}
+
+@media (max-width: 360px) {
+  html.apk-shell .apk-model-selector {
+    max-width: min(58vw, 205px) !important;
+    gap: 4px;
+    padding-inline: 7px;
+    font-size: 11px;
+  }
+}
+
+/* Text: enough leading for ascenders/descenders, never clipped at the top. */
+.igseek-app-layer .apk-chat-welcome-title {
+  line-height: 1.3 !important;
+  padding-block: 0.12em !important;
+  overflow: visible !important;
+  text-wrap: balance;
+}
+
+.igseek-app-layer main div:has(> h1 + p) > h1 {
+  line-height: 1.2 !important;
+  padding-block: 0.1em !important;
+  overflow: visible !important;
+}
+
+@media (max-width: 639px) {
+  .igseek-app-layer main div:has(> h1 + p) > h1 {
+    font-size: clamp(28px, 8.4vw, 34px) !important;
+  }
+}
+
+/* APK welcome order: title, composer, then the four starter cards — with a
+   fixed small gap instead of an auto margin that could open a canyon. */
+html.apk-shell .igseek-app-layer .apk-chat-welcome > div.mt-8 {
+  order: 2;
+  width: 100%;
+  min-width: 0;
+  margin-top: 18px !important;
+}
+
+html.apk-shell .igseek-app-layer .apk-chat-welcome .apk-native-suggestions {
+  order: 3;
+  margin: 14px auto 0 !important;
+  gap: 10px !important;
+}
+
+/* Browser welcome: two starter columns on phones instead of one giant column. */
+@media (max-width: 639px) {
+  .igseek-app-layer main div:has(> h1 + p) > .apk-native-suggestions {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 8px !important;
+  }
+
+  .igseek-app-layer main div:has(> h1 + p) > .apk-native-suggestions .apk-native-prompt {
+    min-height: 72px !important;
+    height: auto !important;
+    padding: 10px !important;
+    gap: 8px !important;
+  }
+
+  .igseek-app-layer main div:has(> h1 + p) > .apk-native-suggestions .apk-native-prompt > span:first-child {
+    width: 30px !important;
+    height: 30px !important;
+  }
+
+  .igseek-app-layer main div:has(> h1 + p) > .apk-native-suggestions .apk-native-prompt > span:last-child > span:first-child {
+    display: -webkit-box !important;
+    overflow: hidden !important;
+    white-space: normal !important;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    font-size: 11.5px !important;
+    line-height: 1.25 !important;
+  }
+}
