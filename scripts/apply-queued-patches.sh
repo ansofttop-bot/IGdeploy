@@ -78,4 +78,18 @@ if [ -f scripts/apply-stage14.mjs ]; then
   fi
 fi
 
+# ---------------------------------------------------------------------------
+# Stage 15 transformer (modest welcome starter chips are back: one centered
+# row of compact pills under the hero composer, fill-and-focus on click,
+# caption + web keyboard hint; BUILD_ID bump for cache purge) — same
+# verified transformer contract as above: sha256-checked before/after
+# states, exact occurrence counts, idempotent, loud on drift.
+if [ -f scripts/apply-stage15.mjs ]; then
+  if command -v node >/dev/null 2>&1; then
+    node scripts/apply-stage15.mjs || exit 1
+  else
+    echo "[apply-queued-patches] WARNING: node not found — skipping stage 15 transformer"
+  fi
+fi
+
 exit 0
