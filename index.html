@@ -59,7 +59,7 @@
     <script>
       (function () {
         try {
-          var BUILD_ID = 'igseek-2026-12-04-stage11-grid-icons';
+          var BUILD_ID = 'igseek-2026-12-05-stage12-widget-ai-hardening';
           var KEY = 'igseek:build_id';
           var prev = null;
           try { prev = window.localStorage.getItem(KEY); } catch (e) {}
@@ -162,10 +162,14 @@
               var q = readQueue();
               if (!q.length) { draining = false; return; }
               var item = q[0];
+              var replayBody = item.init && item.init.body;
               var replayInit = {
                 method: 'POST',
                 headers: normalizeHeaders(item.init && item.init.headers),
-                body: item.init && item.init.body
+                body: replayBody,
+                // Small ops survive the page being frozen on mobile, which is
+                // exactly when the APK WebView is backgrounded mid-sync.
+                keepalive: typeof replayBody === 'string' && replayBody.length < 60000
               };
               fetch(item.url, replayInit).then(function (res) {
                 var q2 = readQueue();
@@ -229,6 +233,7 @@
           document.addEventListener('visibilitychange', function () {
             if (document.visibilityState === 'visible') setTimeout(drain, 1000);
           });
+          window.addEventListener('pagehide', function () { setTimeout(drain, 0); });
           setInterval(function () { drain(); }, 30000);
           setTimeout(drain, 5000);
         } catch (e) {}
@@ -394,6 +399,104 @@
             } catch (err) {}
           }, true);
         } catch (err) {}
+      })();
+    </script>
+
+    <!--
+      Chat transport retry (stage 12): a chat POST that fails before any byte
+      reaches the page (offline blip, 408/425/429, 5xx, dropped connection on a
+      mobile WebView) is retried once after 700 ms. The request is stateless on
+      the server (the whole conversation travels in the body), so a retry only
+      regenerates the same turn and can never duplicate a message.
+    -->
+    <script>
+      (function () {
+        try {
+          if (window.__igseekChatRetryInstalled) return;
+          window.__igseekChatRetryInstalled = true;
+          var baseFetch = window.fetch ? window.fetch.bind(window) : null;
+          if (!baseFetch) return;
+          var RETRY = { 408: 1, 425: 1, 429: 1, 500: 1, 502: 1, 503: 1, 504: 1 };
+          window.fetch = function (input, init) {
+            var url = typeof input === 'string' ? input : (input && input.url) || '';
+            var method = ((init && init.method) || (input && input.method) || 'GET').toUpperCase();
+            if (url.indexOf('/api/chat') === -1 || method !== 'POST') {
+              return baseFetch(input, init);
+            }
+            var attempt = function (n) {
+              return baseFetch(input, init).then(function (res) {
+                if (RETRY[res.status] && n < 1) {
+                  try { if (res.body && res.body.cancel) res.body.cancel(); } catch (e) {}
+                  return new Promise(function (resolve) { setTimeout(resolve, 700); }).then(function () {
+                    return attempt(n + 1);
+                  });
+                }
+                return res;
+              }).catch(function (err) {
+                if (n < 1 && !(err && err.name === 'AbortError')) {
+                  return new Promise(function (resolve) { setTimeout(resolve, 700); }).then(function () {
+                    return attempt(n + 1);
+                  });
+                }
+                throw err;
+              });
+            };
+            return attempt(0);
+          };
+        } catch (e) {}
+      })();
+    </script>
+    <!--
+      Home-screen widget bridge (stage 12): the APK's IGseekWidgetProvider stores
+      a launch action ("new_chat") in the native prefs. The web build polls the
+      bridge on load/resume, then finds and presses the app's own New-chat
+      control. No app bundle change is needed: the tap is a real DOM click on the
+      existing button, and if the label is not found the app simply opens.
+    -->
+    <script>
+      (function () {
+        function runAction(action) {
+          if (action !== 'new_chat') return;
+          var tries = 0;
+          var timer = setInterval(function () {
+            tries += 1;
+            var nodes = document.querySelectorAll('button, a, [role="button"]');
+            var target = null;
+            for (var i = 0; i < nodes.length; i++) {
+              var el = nodes[i];
+              var label = (
+                (el.textContent || '') + ' ' +
+                (el.getAttribute('aria-label') || '') + ' ' +
+                (el.getAttribute('title') || '')
+              ).trim();
+              if (/new chat|new conversation|новый чат|новая беседа|новый диалог/i.test(label)) {
+                target = el;
+                break;
+              }
+            }
+            if (target) {
+              try { target.click(); } catch (e) {}
+              clearInterval(timer);
+              return;
+            }
+            if (tries >= 60) clearInterval(timer);
+          }, 500);
+        }
+        function poll() {
+          try {
+            var bridge = window.IGseekNativeBridge;
+            if (bridge && typeof bridge.getWidgetAction === 'function') {
+              var action = bridge.getWidgetAction();
+              if (action) runAction(action);
+            }
+          } catch (e) {}
+        }
+        window.__igseekWidgetPoll = poll;
+        if (document.readyState === 'complete') poll();
+        else window.addEventListener('load', poll);
+        document.addEventListener('visibilitychange', function () {
+          if (document.visibilityState === 'visible') poll();
+        });
       })();
     </script>
   </head>
