@@ -102,9 +102,9 @@ index 023eec2..93f6149 100644
 --- a/src/routes/app.tsx
 +++ b/src/routes/app.tsx
 @@ -4854,8 +4854,8 @@ function Index() {
-                />
+                 />
  
-                <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 sm:px-3 pb-2.5 pt-1">
+                 <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 sm:px-3 pb-2.5 pt-1">
 -                  <details className={apkRuntime ? "apk-tools-details" : "apk-tools-details--web"} open={!apkRuntime}>
 -                    {apkRuntime && <summary aria-label={t("Tools & attachments")} title={t("Tools & attachments")}><Plus className="h-5 w-5" /></summary>}
 +                  <details className="apk-tools-details apk-tools-details--web">
