@@ -1468,15 +1468,19 @@ export function FlowView({
           )}
 
           <div className="flex items-center gap-2 select-none">
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-zinc-200 dark:border-white/10 bg-zinc-100 dark:bg-white/5 px-3 py-1 text-[11px] font-semibold uppercase tracking-widest text-foreground">
+            <span className="apk-flow-legacy-title inline-flex items-center gap-1.5 rounded-full border border-zinc-200 dark:border-white/10 bg-zinc-100 dark:bg-white/5 px-3 py-1 text-[11px] font-semibold uppercase tracking-widest text-foreground">
               <Sparkles className="h-3.5 w-3.5 text-black dark:text-[var(--brand)]" />
               IGseek Flow Engine
             </span>
+            <div className="hidden apk-flow-native-title">
+              <strong>IGseek Flow</strong>
+              <span>{lang === "ru" ? "Многоэтапный автономный агент" : "Multi-step autonomous agent"}</span>
+            </div>
           </div>
         </div>
 
         <div className="flex items-center gap-2">
-          <div className="hidden sm:flex items-center gap-1 rounded-full border border-zinc-200 dark:border-white/10 bg-zinc-100 dark:bg-white/5 p-1">
+          <div className="hidden sm:flex apk-flow-header-autonomy items-center gap-1 rounded-full border border-zinc-200 dark:border-white/10 bg-zinc-100 dark:bg-white/5 p-1">
             {(["assist", "semi-auto", "autopilot"] as FlowAutonomyLevel[]).map((lvl) => {
               const lockedPro = lvl === "autopilot" && !isUserProStatus(usageUid);
               return (
@@ -1544,7 +1548,7 @@ export function FlowView({
       <div className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-8 py-6 space-y-8">
         {!selectedTask ? (
           <div className="space-y-8 max-w-3xl mx-auto pt-4 sm:pt-8">
-            <div className="flex flex-col items-center text-center space-y-3">
+            <div className="apk-flow-legacy-intro flex flex-col items-center text-center space-y-3">
               <span className="inline-flex items-center gap-1.5 rounded-full border border-black/10 dark:border-white/10 bg-zinc-100 dark:bg-white/5 px-4 py-1 text-[11px] font-semibold uppercase tracking-[0.16em] text-zinc-800 dark:text-zinc-200">
                 <Cpu className="h-3.5 w-3.5 text-black dark:text-[var(--brand)]" />
                 Autonomous Engine Studio
@@ -1558,6 +1562,44 @@ export function FlowView({
             </div>
 
             <div className="w-full">
+              <div className="hidden apk-flow-autonomy">
+                <div className="apk-flow-autonomy-track" role="group" aria-label={t("Autonomy mode:")}>
+                  {(["assist", "semi-auto", "autopilot"] as FlowAutonomyLevel[]).map((lvl) => {
+                    const lockedPro = lvl === "autopilot" && !isUserProStatus(usageUid);
+                    const selected = autonomy === lvl && !lockedPro;
+                    return (
+                      <button
+                        key={lvl}
+                        type="button"
+                        aria-pressed={selected}
+                        className={selected ? "is-selected" : ""}
+                        onClick={() => {
+                          if (lockedPro) {
+                            toast.info(
+                              lang === "ru"
+                                ? "Режим Autopilot доступен в IGseek Pro"
+                                : "Autopilot mode is an IGseek Pro feature",
+                            );
+                            window.dispatchEvent(new CustomEvent("igseek:open-subscription"));
+                            return;
+                          }
+                          setAutonomy(lvl);
+                        }}
+                      >
+                        {lvl === "assist" ? t("Assist") : lvl === "semi-auto" ? t("Semi-Auto") : t("Autopilot")}
+                        {lockedPro && <span>PRO</span>}
+                      </button>
+                    );
+                  })}
+                </div>
+                <p>
+                  {autonomy === "semi-auto"
+                    ? (lang === "ru" ? "Сбалансированный режим: строит план и запускает все шаги после старта" : "Balanced workflow: builds plan, runs all steps on launch")
+                    : autonomy === "assist"
+                      ? (lang === "ru" ? "План с подтверждением важных этапов" : "Guided workflow with approval for important steps")
+                      : (lang === "ru" ? "Максимальная автономность выполнения задач" : "Maximum autonomy for end-to-end execution")}
+                </p>
+              </div>
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
@@ -1852,7 +1894,8 @@ export function FlowView({
               <div className="flex items-center justify-between px-1">
                 <span className="text-xs font-semibold text-muted-foreground uppercase tracking-wider flex items-center gap-1.5">
                   <Sparkles className="h-3.5 w-3.5 text-black dark:text-[var(--brand)]" />
-                  <span>{t("Quick scenarios")}</span>
+                  <span className="apk-flow-legacy-scenario-label">{t("Quick scenarios")}</span>
+                  <span className="apk-flow-native-scenario-label">{lang === "ru" ? "Готовые сценарии" : "Ready scenarios"}</span>
                 </span>
                 <button
                   type="button"
@@ -1864,29 +1907,41 @@ export function FlowView({
                 </button>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                {scenariosList.slice(0, 4).map((chip) => (
-                  <button
-                    key={chip.id}
-                    type="button"
-                    onClick={() => {
-                      setGoalInput(t(chip.goalTemplate));
-                      setAutonomy(chip.recommendedAutonomy);
-                      toast.info(`${t("Selected scenario:")} ${t(chip.name)}`);
-                    }}
-                    className="w-full min-w-0 h-12 rounded-full border border-zinc-200 dark:border-white/10 bg-white dark:bg-[#141416]/90 hover:bg-zinc-50 dark:hover:bg-[#1c1c20] px-4 flex items-center gap-3 shadow-sm transition-all active:scale-98 group cursor-pointer text-left"
-                  >
-                    <span className={`flex h-7 w-7 items-center justify-center rounded-full shrink-0 ${chip.color}`}>
-                      <chip.icon className="h-3.5 w-3.5" />
-                    </span>
-                    <span className="text-[13px] font-medium text-foreground truncate flex-1 group-hover:text-black dark:group-hover:text-[var(--brand)] transition-colors">
-                      {t(chip.name)}
-                    </span>
-                    <span className="text-[10px] font-mono uppercase text-muted-foreground px-2 py-0.5 rounded bg-zinc-100 dark:bg-white/5 border border-zinc-200 dark:border-white/10 shrink-0">
-                      {t(chip.tag)}
-                    </span>
-                  </button>
-                ))}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 apk-flow-scenarios-grid">
+                {scenariosList.slice(0, 4).map((chip) => {
+                  const scenarioCopy: Record<string, { category: string; description: string }> = {
+                    "sc-competitors": { category: lang === "ru" ? "Аналитика" : "Analytics", description: lang === "ru" ? "Сравнение функций, цен и UX" : "Compare strengths, pricing & UX" },
+                    "sc-web-monitor": { category: lang === "ru" ? "Мониторинг" : "Monitoring", description: lang === "ru" ? "Отслеживание релизов и обновлений" : "Track releases and product updates" },
+                    "sc-github-ci": { category: "DevOps", description: lang === "ru" ? "Аудит репозитория, сборки и тестов" : "Repository, build & test audit" },
+                    "sc-files-sort": { category: lang === "ru" ? "Библиотека" : "Library", description: lang === "ru" ? "Порядок в документах и файлах проекта" : "Organize docs and project files" },
+                    "sc-ai-trends": { category: lang === "ru" ? "Исследования" : "Research", description: lang === "ru" ? "Релизы моделей и важные AI-инсайты" : "Key model releases & insights" },
+                    "sc-security-audit": { category: lang === "ru" ? "Безопасность" : "Security", description: lang === "ru" ? "Проверка зависимостей и защиты" : "Dependencies, rules & hardening" },
+                    "sc-api-cheatsheet": { category: lang === "ru" ? "Документация" : "Documentation", description: lang === "ru" ? "Удобный справочник по API" : "Build a clear API reference" },
+                    "sc-task-breakdown": { category: lang === "ru" ? "Стратегия" : "Strategy", description: lang === "ru" ? "Этапы, QA, запуск и рост" : "Sprints, QA, deploy & growth" },
+                  };
+                  const copy = scenarioCopy[chip.id] || { category: chip.category, description: chip.description };
+                  return (
+                    <button
+                      key={chip.id}
+                      type="button"
+                      onClick={() => {
+                        setGoalInput(t(chip.goalTemplate));
+                        setAutonomy(chip.recommendedAutonomy);
+                        toast.info(`${t("Selected scenario:")} ${t(chip.name)}`);
+                      }}
+                      className="apk-flow-scenario-card group w-full min-w-0 flex flex-col gap-2 rounded-2xl border border-zinc-200 dark:border-white/10 bg-white dark:bg-[#141416]/90 p-3 text-left shadow-sm transition-all active:scale-98 cursor-pointer"
+                    >
+                      <span className="apk-flow-scenario-top">
+                        <span className={`apk-flow-scenario-icon ${chip.color}`}>
+                          <chip.icon className="h-5 w-5" />
+                        </span>
+                        <span className="apk-flow-scenario-category">{copy.category}</span>
+                      </span>
+                      <strong>{t(chip.name)}</strong>
+                      <span className="apk-flow-scenario-description">{copy.description}</span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
 

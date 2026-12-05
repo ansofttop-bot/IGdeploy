@@ -4856,7 +4856,16 @@ function Index() {
       </AnimatePresence>
       <AnimatePresence>
         {memoryOpen && user && (
-          <MemoryModal onClose={() => setMemoryOpen(false)} lang={lang} />
+          <MemoryModal
+            onClose={() => setMemoryOpen(false)}
+            onOpenDrawer={() => {
+              setMemoryOpen(false);
+              if (window.innerWidth < 768) setMobileNavOpen(true);
+              else setSidebarOpen(true);
+            }}
+            nativeLayout={apkRuntime}
+            lang={lang}
+          />
         )}
       </AnimatePresence>
       <AnimatePresence>
@@ -11023,7 +11032,14 @@ Engine Studio automatically parses these blocks and writes files directly into t
 
       {!hasStarted ? (
         <div className="space-y-6 max-w-4xl mx-auto px-2 pt-4 pb-8 max-h-[calc(100vh-100px)] md:max-h-[calc(100vh-110px)] overflow-y-auto">
-          <div className="flex flex-col items-center text-center max-w-xl mx-auto space-y-2">
+          <header className="hidden apk-engine-native-heading">
+            <div>
+              <h1>{isEn ? "IGseek Engine" : "IGseek Engine"}</h1>
+              <p>{isEn ? "Mobile web app & code studio" : "Мобильная веб-студия и код"}</p>
+            </div>
+            <div className="apk-engine-native-project">{renderProjectSelector()}</div>
+          </header>
+          <div className="apk-engine-legacy-intro flex flex-col items-center text-center max-w-xl mx-auto space-y-2">
             <span className="inline-flex items-center gap-1.5 rounded-full border border-black/10 dark:border-white/10 bg-zinc-100 dark:bg-white/5 px-3.5 py-1 text-[11px] font-semibold uppercase tracking-[0.16em] text-zinc-800 dark:text-zinc-200">
               <Sparkles className="h-3.5 w-3.5 text-black dark:text-[var(--brand)]" />
               IGseek Engine Studio
@@ -11217,25 +11233,37 @@ Engine Studio automatically parses these blocks and writes files directly into t
               </div>
             </form>
 
-            <div className="mt-4 grid grid-cols-2 gap-2 sm:gap-2.5">
+            <div className="hidden apk-engine-starters-heading">
+              <strong>{lang === "ru" ? "Стартовые шаблоны" : "Starter templates"}</strong>
+              <span>Live HTML/JS</span>
+            </div>
+            <div className="mt-4 grid grid-cols-2 gap-2 sm:gap-2.5 apk-engine-template-grid">
               {[
                 {
                   title: t("SaaS Landing"),
+                  category: lang === "ru" ? "Дизайн" : "Design",
+                  subtitle: lang === "ru" ? "Первый экран, функции и тарифы" : "Hero, features & pricing",
                   prompt: "Create a modern dark-mode SaaS landing page with animated hero, features grid, pricing tier cards and CTA",
                   icon: Cpu,
                 },
                 {
                   title: t("E-commerce Dashboard"),
+                  category: lang === "ru" ? "Аналитика" : "Analytics",
+                  subtitle: lang === "ru" ? "Метрики, графики и заказы" : "Metrics, charts & orders",
                   prompt: "Build an e-commerce dashboard with sales metric cards, revenue charts, recent orders table and status tags",
                   icon: BarChart3,
                 },
                 {
                   title: t("Mobile App UI"),
+                  category: lang === "ru" ? "Продукт" : "Product",
+                  subtitle: lang === "ru" ? "Мобильные экраны и компоненты" : "Mobile flows & components",
                   prompt: "Design a mobile fitness activity tracker UI with daily step goals progress ring, workout cards, and activity log",
                   icon: Terminal,
                 },
                 {
                   title: t("REST API Service"),
+                  category: lang === "ru" ? "Разработка" : "Development",
+                  subtitle: lang === "ru" ? "Эндпоинты и просмотр JSON" : "Endpoints & JSON tester",
                   prompt: "Create an interactive REST API tester component with HTTP method dropdown and formatted JSON viewer",
                   icon: Code2,
                 },
@@ -11246,14 +11274,14 @@ Engine Studio automatically parses these blocks and writes files directly into t
                     key={idx}
                     type="button"
                     onClick={() => void generateWithAI(item.prompt)}
-                    className="flex items-center gap-2.5 rounded-2xl border border-zinc-200 dark:border-white/10 bg-white hover:bg-zinc-50 dark:bg-[#141416]/90 dark:hover:bg-[#1c1c20] p-3 text-left shadow-sm transition-all hover:scale-[1.01] active:scale-98 cursor-pointer"
+                    className="apk-engine-template-card flex min-w-0 flex-col gap-2 rounded-2xl border border-zinc-200 dark:border-white/10 bg-white dark:bg-[#141416]/90 p-3 text-left shadow-sm transition-all active:scale-98 cursor-pointer"
                   >
-                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-zinc-100 dark:bg-white/5 text-black dark:text-[var(--brand)]">
-                      <IconComp className="h-4 w-4" />
+                    <span className="apk-engine-template-top">
+                      <span className="apk-engine-template-icon flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-zinc-100 dark:bg-white/5 text-black dark:text-[var(--brand)]"><IconComp className="h-5 w-5" /></span>
+                      <span className="apk-engine-template-category text-[10px] text-muted-foreground">{item.category}</span>
                     </span>
-                    <span className="text-xs sm:text-sm font-medium text-zinc-800 dark:text-zinc-200 truncate">
-                      {item.title}
-                    </span>
+                    <strong>{item.title}</strong>
+                    <span className="apk-engine-template-description">{item.subtitle}</span>
                   </button>
                 );
               })}
@@ -11754,15 +11782,35 @@ function WaveView({ onGoToChat, onOpenLibrary, nativeLayout = false, isVoiceReco
 
     return (
       <div className="apk-wave-view">
+        <header className="apk-wave-page-header">
+          <div>
+            <h1>IGseek Wave</h1>
+            <p>{isEn ? "Voice Studio · Live calls coming soon" : "Голосовая студия · Скоро живые звонки"}</p>
+          </div>
+          <span className="apk-wave-page-status">{isEn ? "SOON" : "СКОРО"}</span>
+        </header>
         <section className="apk-wave-studio">
           <h2>{isEn ? "Live voice studio" : "Живой голос с IGseek"}</h2>
           <p>{isEn
             ? "Full real-time AI calls are arriving soon. Right now you can tap the microphone below for instant voice-to-chat."
             : "Полноценные голосовые звонки с ИИ появятся в ближайших обновлениях. Уже сейчас можно надиктовать запрос в одно касание."}</p>
 
-          <div className={`apk-wave-equalizer ${isVoiceRecording ? "is-listening" : ""} ${isVoiceTranscribing ? "is-processing" : ""}`} aria-hidden="true">
+          <div
+            className={`apk-wave-equalizer ${isVoiceRecording ? "is-listening" : ""} ${isVoiceTranscribing ? "is-processing" : ""} ${!isVoiceRecording && !isVoiceTranscribing ? "is-idle" : ""}`}
+            aria-hidden="true"
+          >
             {waveBarHeights.map((height, index) => (
-              <span key={index} style={{ "--bar-index": index, "--bar-height": `${height}px` } as React.CSSProperties} />
+              <span
+                key={index}
+                style={{
+                  "--bar-index": index,
+                  "--bar-height": `${height}px`,
+                  "--bar-duration": `${760 + (index % 6) * 105}ms`,
+                  "--listen-duration": `${420 + (index % 5) * 85}ms`,
+                  "--process-duration": `${650 + (index % 4) * 120}ms`,
+                  "--bar-delay": `${-((index * 73) % 900)}ms`,
+                } as React.CSSProperties}
+              />
             ))}
           </div>
 
@@ -13309,7 +13357,17 @@ const KIND_LABELS: Record<string, { label: string; color: string }> = {
   other: { label: "Other", color: "text-muted-foreground" },
 };
 
-function MemoryModal({ onClose, lang: _lang }: { onClose: () => void; lang: LangCode }) {
+function MemoryModal({
+  onClose,
+  onOpenDrawer,
+  nativeLayout = false,
+  lang: _lang,
+}: {
+  onClose: () => void;
+  onOpenDrawer?: () => void;
+  nativeLayout?: boolean;
+  lang: LangCode;
+}) {
   const t = useT();
   const lang = useLang();
   const [items, setItems] = useState<Memory[]>([]);
@@ -13321,6 +13379,8 @@ function MemoryModal({ onClose, lang: _lang }: { onClose: () => void; lang: Lang
   const [saving, setSaving] = useState(false);
   const [editing, setEditing] = useState<{ id: string; content: string } | null>(null);
   const [query, setQuery] = useState("");
+  const [selectedKind, setSelectedKind] = useState("all");
+  const [showComposer, setShowComposer] = useState(false);
   const memFileInputRef = useRef<HTMLInputElement | null>(null);
   const memDraftRef = useRef<HTMLTextAreaElement | null>(null);
   const syncMemDraftHeight = useAutoResizeTextarea(memDraftRef, draft, {
@@ -13657,13 +13717,14 @@ function MemoryModal({ onClose, lang: _lang }: { onClose: () => void; lang: Lang
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return items;
-    return items.filter(
-      (m) =>
+    return items.filter((m) => {
+      const matchesKind = selectedKind === "all" || (m.kind || "other") === selectedKind;
+      const matchesQuery = !q ||
         m.content.toLowerCase().includes(q) ||
-        (m.attachment?.name && m.attachment.name.toLowerCase().includes(q)),
-    );
-  }, [items, query]);
+        Boolean(m.attachment?.name && m.attachment.name.toLowerCase().includes(q));
+      return matchesKind && matchesQuery;
+    });
+  }, [items, query, selectedKind]);
   const selected = useMemo(() => items.find((m) => m.id === selectedId) ?? null, [items, selectedId]);
 
   const grouped = useMemo(
@@ -13675,6 +13736,201 @@ function MemoryModal({ onClose, lang: _lang }: { onClose: () => void; lang: Lang
       }, {}),
     [filtered],
   );
+
+  if (nativeLayout) {
+    return (
+      <motion.div
+        className="apk-memory-screen"
+        initial={{ opacity: 0 }}
+        animate={{ opacity: 1 }}
+        exit={{ opacity: 0 }}
+      >
+        <header className="apk-memory-header">
+          <button type="button" onClick={onOpenDrawer || onClose} aria-label={t("Toggle sidebar")}>
+            <Menu className="h-5 w-5" />
+          </button>
+          <div className="apk-memory-heading">
+            <h1>{t("Memory")}</h1>
+            <p>{items.length} {lang === "ru" ? "фактов · Учитывается в каждом чате" : "facts · Active in every chat"}</p>
+          </div>
+          <button
+            type="button"
+            className="apk-memory-add-icon"
+            onClick={() => {
+              setSelectedId(null);
+              setShowComposer((value) => !value);
+            }}
+            aria-label={lang === "ru" ? "Добавить факт" : "Add memory"}
+          >
+            {showComposer ? <X className="h-5 w-5" /> : <Plus className="h-5 w-5" />}
+          </button>
+        </header>
+
+        <div className="apk-memory-content">
+          <div className="apk-memory-search">
+            <Search className="h-5 w-5" />
+            <input
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder={lang === "ru" ? "Поиск по фактам памяти…" : "Search memory facts…"}
+              aria-label={t("Search memory")}
+            />
+          </div>
+
+          <div className="apk-memory-categories" role="group" aria-label={t("Category")}>
+            <button
+              type="button"
+              className={selectedKind === "all" ? "is-selected" : ""}
+              aria-pressed={selectedKind === "all"}
+              onClick={() => setSelectedKind("all")}
+            >
+              {lang === "ru" ? "Все" : "All"} ({items.length})
+            </button>
+            {Object.entries(KIND_LABELS).map(([kind, meta]) => {
+              const count = items.filter((item) => (item.kind || "other") === kind).length;
+              return (
+                <button
+                  key={kind}
+                  type="button"
+                  className={selectedKind === kind ? "is-selected" : ""}
+                  aria-pressed={selectedKind === kind}
+                  onClick={() => setSelectedKind(kind)}
+                >
+                  {t(meta.label)}{count > 0 ? " (" + count + ")" : ""}
+                </button>
+              );
+            })}
+          </div>
+
+          {showComposer && (
+            <section className="apk-memory-composer">
+              <div className="apk-memory-composer-heading">
+                <strong>{lang === "ru" ? "Новый факт" : "New memory"}</strong>
+                <select value={draftKind} onChange={(event) => setDraftKind(event.target.value)}>
+                  {Object.entries(KIND_LABELS).map(([kind, meta]) => (
+                    <option key={kind} value={kind}>{t(meta.label)}</option>
+                  ))}
+                </select>
+              </div>
+              {draftAttachment && (
+                <div className="apk-memory-attachment">
+                  <Paperclip className="h-4 w-4" />
+                  <span>{draftAttachment.name}</span>
+                  <button type="button" onClick={() => setDraftAttachment(null)} aria-label={t("Remove attachment")}>
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+              )}
+              <textarea
+                ref={memDraftRef}
+                value={draft}
+                onChange={(event) => setDraft(event.target.value)}
+                onInput={syncMemDraftHeight}
+                rows={3}
+                placeholder={lang === "ru" ? "Например: предпочитаю короткие ответы и работаю над IGseek…" : "For example: I prefer concise answers and work on IGseek…"}
+              />
+              <input ref={memFileInputRef} type="file" onChange={handleMemFileChange} className="hidden" />
+              <div className="apk-memory-composer-actions">
+                <button type="button" className="apk-memory-attach" onClick={() => memFileInputRef.current?.click()}>
+                  <Paperclip className="h-4 w-4" />{lang === "ru" ? "Файл" : "Attach"}
+                </button>
+                <div>
+                  <button type="button" className="apk-memory-cancel" onClick={() => setShowComposer(false)}>
+                    {t("Cancel")}
+                  </button>
+                  <button
+                    type="button"
+                    className="apk-memory-save"
+                    onClick={() => void addMemory()}
+                    disabled={saving || (!draft.trim() && !draftAttachment)}
+                  >
+                    {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <ArrowUp className="h-4 w-4" />}
+                    {t("Save")}
+                  </button>
+                </div>
+              </div>
+            </section>
+          )}
+
+          {loading ? (
+            <div className="apk-memory-loading"><Loader2 className="h-5 w-5 animate-spin" />{t("Loading memory")}</div>
+          ) : selected ? (
+            <section className="apk-memory-entry">
+              <div className="apk-memory-entry-top">
+                <button type="button" onClick={() => setSelectedId(null)} aria-label={t("Back")}>
+                  <ChevronLeft className="h-4 w-4" />{lang === "ru" ? "К памяти" : "All memories"}
+                </button>
+                <span>{t(KIND_LABELS[selected.kind]?.label ?? selected.kind)}</span>
+              </div>
+              {editing?.id === selected.id ? (
+                <textarea
+                  className="apk-memory-edit"
+                  value={editing.content}
+                  onChange={(event) => setEditing({ id: selected.id, content: event.target.value })}
+                  rows={5}
+                />
+              ) : (
+                <p className="apk-memory-entry-copy">{selected.content}</p>
+              )}
+              {selected.attachment && (
+                <div className="apk-memory-attachment">
+                  <Paperclip className="h-4 w-4" />
+                  <span>{selected.attachment.name}</span>
+                  {selected.attachment.dataUrl && (
+                    <button type="button" onClick={() => downloadMemAttachment(selected.attachment!)}>{t("Download")}</button>
+                  )}
+                </div>
+              )}
+              <div className="apk-memory-entry-actions">
+                {editing?.id === selected.id ? (
+                  <>
+                    <button type="button" onClick={() => setEditing(null)} className="apk-memory-cancel">{t("Cancel")}</button>
+                    <button type="button" onClick={() => void saveEdit()} className="apk-memory-save" disabled={saving}>{t("Save")}</button>
+                  </>
+                ) : (
+                  <>
+                    <button type="button" onClick={() => setEditing({ id: selected.id, content: selected.content })}>
+                      <Pencil className="h-4 w-4" />{t("Edit")}
+                    </button>
+                    <button type="button" onClick={() => void remove(selected.id)} className="is-danger">
+                      <Trash2 className="h-4 w-4" />{t("Forget")}
+                    </button>
+                  </>
+                )}
+              </div>
+            </section>
+          ) : filtered.length === 0 ? (
+            <section className="apk-memory-empty">
+              <div className="apk-memory-empty-icon"><Brain className="h-7 w-7" /></div>
+              <h2>{query || selectedKind !== "all" ? (lang === "ru" ? "Факты не найдены" : "No matching memories") : (lang === "ru" ? "Расскажите IGseek о себе" : "Teach IGseek about you")}</h2>
+              <p>
+                {query || selectedKind !== "all"
+                  ? (lang === "ru" ? "Попробуйте изменить запрос или категорию." : "Try another search or category.")
+                  : (lang === "ru" ? "Сохраните предпочтения, любимый стек или текущие проекты. IGseek будет учитывать их в ответах." : "Save your role, favorite stack, tone preferences, or ongoing projects. IGseek automatically uses them in answers.")}
+              </p>
+              {!query && selectedKind === "all" && (
+                <button type="button" onClick={() => setShowComposer(true)}>
+                  <Plus className="h-4 w-4" />{lang === "ru" ? "Добавить первый факт" : "Add first fact"}
+                </button>
+              )}
+            </section>
+          ) : (
+            <div className="apk-memory-list">
+              {filtered.map((item) => (
+                <button key={item.id} type="button" onClick={() => setSelectedId(item.id)} className="apk-memory-list-item">
+                  <span>
+                    <strong>{item.content}</strong>
+                    <small>{t(KIND_LABELS[item.kind]?.label ?? item.kind)} · {new Date(item.created_at).toLocaleDateString(localeFor(lang))}</small>
+                  </span>
+                  {item.attachment && <Paperclip className="h-4 w-4" />}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      </motion.div>
+    );
+  }
 
   return (
     <motion.div
