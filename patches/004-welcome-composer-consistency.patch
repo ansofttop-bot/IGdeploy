@@ -94,9 +94,9 @@ index 47f24ae..f1b05a7 100644
 -            <PreferenceSwitch title={isEn ? "Welcome suggestion cards" : "Карточки подсказок на старте"}
 -              subtitle={isEn ? "Show quick starter prompts in empty chat" : "Показывать быстрые идеи в пустом чате"}
 -              checked={welcomeCards} onChange={(value) => updatePreference("welcomeCards", value)} />
-            <PreferenceSwitch title={isEn ? "Haptic feedback" : "Тактильный отклик"}
-              subtitle={isEn ? "Subtle vibration on key actions" : "Мягкая вибрация при нажатиях"}
-              checked={haptics} onChange={(value) => updatePreference("haptics", value)} />
+             <PreferenceSwitch title={isEn ? "Haptic feedback" : "Тактильный отклик"}
+               subtitle={isEn ? "Subtle vibration on key actions" : "Мягкая вибрация при нажатиях"}
+               checked={haptics} onChange={(value) => updatePreference("haptics", value)} />
 diff --git a/src/routes/app.tsx b/src/routes/app.tsx
 index 023eec2..93f6149 100644
 --- a/src/routes/app.tsx
@@ -109,13 +109,13 @@ index 023eec2..93f6149 100644
 -                    {apkRuntime && <summary aria-label={t("Tools & attachments")} title={t("Tools & attachments")}><Plus className="h-5 w-5" /></summary>}
 +                  <details className="apk-tools-details apk-tools-details--web">
 +                    <summary aria-label={t("Tools & attachments")} title={t("Tools & attachments")}><Plus className="h-5 w-5" /></summary>
-                    <div className="apk-tools-menu-content flex flex-wrap items-center gap-1 min-w-0" onClick={(event) => { if (apkRuntime && (event.target as HTMLElement).closest("button")) event.currentTarget.closest("details")?.removeAttribute("open"); }}>
-                    <button
-                      type="button"
+                     <div className="apk-tools-menu-content flex flex-wrap items-center gap-1 min-w-0" onClick={(event) => { if (apkRuntime && (event.target as HTMLElement).closest("button")) event.currentTarget.closest("details")?.removeAttribute("open"); }}>
+                     <button
+                       type="button"
 @@ -5488,142 +5488,12 @@ function ChatView({
-  const lang = useLang();
-  const isEn = lang === "en";
-  const [heroLongTextOpen, setHeroLongTextOpen] = useState(false);
+   const lang = useLang();
+   const isEn = lang === "en";
+   const [heroLongTextOpen, setHeroLongTextOpen] = useState(false);
 -  const [showWelcomeCards, setShowWelcomeCards] = useState(() => {
 -    try { return window.localStorage.getItem("igseek:apk:welcomeCards") !== "0"; } catch { return true; }
 -  });
