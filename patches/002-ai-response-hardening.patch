@@ -50,17 +50,17 @@ diff --git a/src/routes/api/chat.ts b/src/routes/api/chat.ts
 +    if (inString) {
 +      if (escaped) escaped = false;
 +      else if (ch === "\\") escaped = true;
-+      else if (ch === "\"") inString = false;
++      else if (ch === '"') inString = false;
 +      continue;
 +    }
-+    if (ch === "\"") inString = true;
++    if (ch === '"') inString = true;
 +    else if (ch === "{" || ch === "[") stack.push(ch);
 +    else if (ch === "}" || ch === "]") {
 +      const open = stack[stack.length - 1];
 +      if ((ch === "}" && open === "{") || (ch === "]" && open === "[")) stack.pop();
 +    }
 +  }
-+  if (inString) s += "\"";
++  if (inString) s += '"';
 +  while (stack.length > 0) {
 +    const open = stack.pop();
 +    s += open === "{" ? "}" : "]";
@@ -134,4 +134,157 @@ diff --git a/src/routes/api/chat.ts b/src/routes/api/chat.ts
 +              }
               if (streamChunkError && !assistantText && toolCalls.length === 0) {
                 throw new Error(streamChunkError);
+              }
+@@ -2443,9 +2528,17 @@
+                };
+
+                for (const tc of currentOutcome.toolCalls) {
++                  if (!tc.function?.name) {
++                    followupMessages.push({
++                      role: "tool",
++                      tool_call_id: tc.id || `call_bad_${toolRound}`,
++                      content: JSON.stringify({ ok: false, error: "malformed_tool_call" }),
++                    });
++                    continue;
++                  }
+                  if (tc.function.name === "create_artifact") {
+                    try {
+-                      const parsedArgs = JSON.parse(tc.function.arguments) as {
++                      const parsedArgs = parseToolArguments(tc.function.arguments) as {
+                        title?: string;
+                        language?: string;
+                        content?: string;
+@@ -2501,7 +2594,7 @@
+                        continue;
+                      }
+                      reservedFreeSlot = !isProUser;
+-                      const parsedArgs = JSON.parse(tc.function.arguments) as {
++                      const parsedArgs = parseToolArguments(tc.function.arguments) as {
+                        title?: string;
+                        prompt?: string;
+                        description?: string;
+@@ -2593,7 +2686,7 @@
+                        continue;
+                      }
+                      reservedFreeSlot = !isProUser;
+-                      const parsedArgs = JSON.parse(tc.function.arguments) as {
++                      const parsedArgs = parseToolArguments(tc.function.arguments) as {
+                        title?: string;
+                        prompt?: string;
+                        description?: string;
+@@ -2664,7 +2757,7 @@
+                    }
+                  } else if (tc.function.name === "send_push_notification") {
+                    try {
+-                      const parsedArgs = JSON.parse(tc.function.arguments || "{}") as {
++                      const parsedArgs = parseToolArguments(tc.function.arguments) as {
+                        title?: string;
+                        body?: string;
+                        source?: "tasks" | "calendar" | "gmail" | "general";
+@@ -2721,7 +2814,7 @@
+                    }
+                  } else if (tc.function.name === "web_search") {
+                    try {
+-                      const parsedArgs = JSON.parse(tc.function.arguments || "{}") as { query?: string };
++                      const parsedArgs = parseToolArguments(tc.function.arguments) as { query?: string };
+                      const query = String(parsedArgs.query ?? "").trim() || lastUserMessage.slice(0, 200);
+                      if (!query) throw new Error("missing query");
+                      send("web_search", JSON.stringify({ query }));
+@@ -2745,7 +2838,7 @@
+                    }
+                  } else if (tc.function.name === "find_web_image") {
+                    try {
+-                      const parsedArgs = JSON.parse(tc.function.arguments) as { query?: string; caption?: string };
++                      const parsedArgs = parseToolArguments(tc.function.arguments) as { query?: string; caption?: string };
+                      const query = String(parsedArgs.query ?? "").trim();
+                      if (!query) throw new Error("missing query");
+                      const imgResults = await searchWebImages(query);
+@@ -2775,7 +2868,7 @@
+                    }
+                  } else if (tc.function.name === "manage_calendar_event") {
+                    try {
+-                      const parsedArgs = JSON.parse(tc.function.arguments) as {
++                      const parsedArgs = parseToolArguments(tc.function.arguments) as {
+                        action?: string;
+                        summary?: string;
+                        description?: string;
+@@ -2837,7 +2930,7 @@
+                    }
+                  } else if (tc.function.name === "manage_google_task") {
+                    try {
+-                      const parsedArgs = JSON.parse(tc.function.arguments) as {
++                      const parsedArgs = parseToolArguments(tc.function.arguments) as {
+                        action?: string;
+                        title?: string;
+                        notes?: string;
+@@ -2882,7 +2975,7 @@
+                    }
+                  } else if (tc.function.name === "manage_gmail") {
+                    try {
+-                      const parsedArgs = JSON.parse(tc.function.arguments) as {
++                      const parsedArgs = parseToolArguments(tc.function.arguments) as {
+                        action?: string;
+                        to?: string;
+                        subject?: string;
+@@ -3036,7 +3129,7 @@
+                  } else if (tc.function.name === "search_and_read_library") {
+                    try {
+                      await ensureFullLibraryItems();
+-                      const parsedArgs = JSON.parse(tc.function.arguments || "{}") as {
++                      const parsedArgs = parseToolArguments(tc.function.arguments) as {
+                        query?: string;
+                        library_id?: string;
+                        filename?: string;
+@@ -3087,7 +3180,7 @@
+                  } else if (tc.function.name === "translate_file_with_deepseek") {
+                    try {
+                      await ensureFullLibraryItems();
+-                      const parsedArgs = JSON.parse(tc.function.arguments || "{}") as {
++                      const parsedArgs = parseToolArguments(tc.function.arguments) as {
+                        filename?: string;
+                        source?: "auto" | "user_upload" | "library" | "memory";
+                        library_id?: string;
+@@ -3147,7 +3240,7 @@
+                        });
+                        continue;
+                      }
+-                      const parsedArgs = JSON.parse(tc.function.arguments || "{}") as {
++                      const parsedArgs = parseToolArguments(tc.function.arguments) as {
+                        action?: "save" | "update" | "delete" | "list";
+                        content?: string;
+                        kind?: string;
+@@ -3323,7 +3416,7 @@
+                    }
+                  } else if (tc.function.name === "search_and_read_memory") {
+                    try {
+-                      const parsedArgs = JSON.parse(tc.function.arguments || "{}") as { query?: string; memory_id?: string };
++                      const parsedArgs = parseToolArguments(tc.function.arguments) as { query?: string; memory_id?: string };
+                      let results: MemoryRow[] = [];
+                      if (authed) {
+                        const allMemories = await listAllMemories(authed.client, authed.id, authed.token);
+@@ -3374,7 +3467,7 @@
+                    }
+                  } else if (tc.function.name === "refuse_unsupported_request") {
+                    try {
+-                      const parsedArgs = JSON.parse(tc.function.arguments) as {
++                      const parsedArgs = parseToolArguments(tc.function.arguments) as {
+                        action?: string;
+                        reason?: string;
+                        alternative?: string;
+@@ -3404,7 +3497,7 @@
+                    }
+                  } else if (tc.function.name === "suggest_tab_transition") {
+                    try {
+-                      const parsedArgs = JSON.parse(tc.function.arguments) as {
++                      const parsedArgs = parseToolArguments(tc.function.arguments) as {
+                        target_tab?: "engine" | "flow" | "library" | "saved";
+                        title?: string;
+                        reason?: string;
+@@ -3637,6 +3730,7 @@
+                  "IGseek AI request failed. Please try again.",
+                );
+                send("error", JSON.stringify(errDetail));
++                send("done", "1");
+              } else {
+                send("done", "1");
               }
