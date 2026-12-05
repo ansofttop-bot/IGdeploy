@@ -62,4 +62,20 @@ if [ -f scripts/apply-chat-hardening.mjs ]; then
   fi
 fi
 
+# ---------------------------------------------------------------------------
+# Stage 14 transformer (welcome chips removal, hero composer tuning, plus
+# launcher unification in the active chat, welcomeCards preference drop) —
+# same verified transformer contract as the chat hardening above: sha256-
+# checked before/after states, exact occurrence counts, idempotent, loud on
+# drift. The unified-diff delivery of these UI edits kept losing single
+# context-row marker spaces in transit, so the changes ride the transformer
+# pipeline instead.
+if [ -f scripts/apply-stage14.mjs ]; then
+  if command -v node >/dev/null 2>&1; then
+    node scripts/apply-stage14.mjs || exit 1
+  else
+    echo "[apply-queued-patches] WARNING: node not found — skipping stage 14 transformer"
+  fi
+fi
+
 exit 0
