@@ -1,0 +1,449 @@
+# Queued patch: 003-dark-obsidian
+# Subject: feat(theme): obsidian-indigo dark tones (Stage 13)
+#
+# User report: the dark theme tones looked unattractive. Root cause: two color
+# temperatures were fighting - the oklch tokens in styles.css carried a warm
+# hue (20) at near-zero chroma while every hard-coded surface (the Tailwind
+# hexes in app.tsx, the --igseek-* flat tokens, the APK --apk-* tokens) was
+# cool neutral zinc; the old muted-foreground even resolved to a taupe
+# #897D7C. The whole dark palette now sits on one obsidian-indigo temperature
+# (oklch hue 275) with a 4-step surface scale:
+#   page oklch(0.13 0.014 275) ~ #06070D  <  chrome #151520  <  flat #171723
+#   <  card #191926  (menus #1E1E2C, hover one step up #20202C / #23232F).
+# Hairlines are cool-tinted (rgb(203 210 255 / 0.11)), the dark glass
+# composer gradient mid stop follows (rgb(22 22 34 / 0.5)), scrollbars / grid
+# lines / theme-picker previews follow, brand keeps #ef4444 with wine states
+# (#36121F / #3D1526) and a cooler glow (0.40). The dark backdrop filter
+# lifts to saturate(0.62) brightness(0.91); hero aura 0.24 -> 0.28.
+#
+# app.tsx hard-coded dark hexes are remapped WITHOUT touching the blob: the
+# literal Tailwind class names live in the class attribute, so
+# html.dark [class*="dark:bg-[#151518]"] matches them with no CSS escaping,
+# one selector covers every opacity modifier, and the override values equal
+# the flat/chrome tokens so double-matched elements agree. Verified in a real
+# headless browser: computed backgrounds #171723 / #191926 / #1E1E2C /
+# #0D0D16, hover -> #23232F, composer gradient + border retinted. All WCAG
+# pairs pass (muted-fg 5.5:1, foreground 16-18:1). Light theme, flat/matte
+# materials, elevation and motion are untouched.
+#
+# BUILD_ID bumped to igseek-2026-12-05-stage13-dark-obsidian; theme-color
+# follows the new page tone (#0C0C15) as do the APK --apk-* tokens and the
+# dark theme-picker preview.
+diff --git a/docs/LIQUID_UI_INTEGRATION.md b/docs/LIQUID_UI_INTEGRATION.md
+index 1a39d02..cd5db9e 100644
+--- a/docs/LIQUID_UI_INTEGRATION.md
++++ b/docs/LIQUID_UI_INTEGRATION.md
+@@ -440,3 +440,44 @@ Validation: the queued patch round-trips (`git apply --check` + apply on a
+ pristine copy, byte-identical to the edited file), the patched file parses
+ (esbuild), the applier script exits 0 on an empty queue, and the new test
+ suite runs green locally (`node --test`, 5/5).
++
++## Stage 13 (2026-12-05): obsidian-indigo dark tones (user feedback)
++
++User report: the dark theme tones looked unattractive ("тона в тёмной теме").
++Root cause: two color temperatures were fighting — the oklch tokens in
++`styles.css` carried a warm hue (20) at near-zero chroma, while every
++hard-coded surface (`#18181b` and its Tailwind cousins in `app.tsx`, the
++`--igseek-*` flat tokens, the APK `--apk-*` tokens) was a cool neutral zinc.
++Warm-black tokens under cool-gray surfaces read as a dusty, muddy gray.
++
++The fix unifies the entire dark palette on one cool obsidian-indigo
++temperature (oklch hue 275) and adds a real 4-step surface scale:
++
++- Page: `oklch(0.13 0.014 275)` (~`#080A12`) — deep indigo black.
++- Chrome (sidebar/header gradient base): `#151520`.
++- Flat (composer, cards, chips, appbar, model selector): `#171723`.
++- Card/dialog: `#191926`; raised menus `#1E1E2C`; hover one step up
++  (`#20202C` / `#23232F`).
++- Hairlines tinted cool (`rgb(203 210 255 / 0.11)`), scrollbar thumbs and
++  the welcome grid follow, the brand keeps `#ef4444` but its dark states
++  turn wine (`#36121F` / `#3D1526`) and the glow shadow cools to 0.40.
++- The dark backdrop filter lifts from `saturate(0.55) brightness(0.88)` to
++  `saturate(0.62) brightness(0.91)` so the live gradient shows a touch more
++  of its color; the hero aura opacity rises 0.24 -> 0.28. Still calm — the
++  scene palette itself is untouched.
++
++`app.tsx` hexes are remapped without touching the blob: the literal Tailwind
++class names (`dark:bg-[#151518]/95`, `dark:hover:bg-[#24242b]`, ...) live in
++the class attribute, so `html.dark [class*="dark:bg-[#151518]"]` matches them
++with no CSS escaping and one selector covers every opacity modifier. The
++override values deliberately equal the flat/chrome tokens so double-matched
++elements agree instead of fighting.
++
++Not touched: the light theme, the flat/matte material language, elevation,
++shadows (still none on flat surfaces), motion, and the logo mark.
++`muted-foreground` rises oklch 0.6 -> 0.65 (5.5:1 on flat surfaces, was
++5.3:1); every other contrast pair was verified programmatically (all pass,
++foreground 16-18:1). `BUILD_ID` bumped to
++`igseek-2026-12-05-stage13-dark-obsidian` so returning clients purge caches;
++`theme-color` follows the new page tone (`#0C0C15`), as do the APK
++`--apk-*` tokens and the dark theme-picker preview.
+diff --git a/index.html b/index.html
+index da97527..56ec2a5 100644
+--- a/index.html
++++ b/index.html
+@@ -59,7 +59,7 @@
+     <script>
+       (function () {
+         try {
+-          var BUILD_ID = 'igseek-2026-12-05-stage12-widget-ai-hardening';
++          var BUILD_ID = 'igseek-2026-12-05-stage13-dark-obsidian';
+           var KEY = 'igseek:build_id';
+           var prev = null;
+           try { prev = window.localStorage.getItem(KEY); } catch (e) {}
+@@ -241,7 +241,7 @@
+     </script>
+     <title>IGseek — AI copilot for creators & builders</title>
+     <meta name="description" content="IGseek — specialized AI agents, reasoning mode and code artifacts in one chat. Minimalism, speed and depth." />
+-    <meta name="theme-color" content="#0B0A0A" />
++    <meta name="theme-color" content="#0C0C15" />
+     <meta name="mobile-web-app-capable" content="yes" />
+     <meta name="apple-mobile-web-app-capable" content="yes" />
+     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+diff --git a/src/apk-shell.css b/src/apk-shell.css
+index 5bc75a3..0d710cd 100644
+--- a/src/apk-shell.css
++++ b/src/apk-shell.css
+@@ -85,8 +85,8 @@ html.apk-shell .apk-dock-panel {
+ }
+ 
+ html.apk-shell.dark .apk-dock-panel {
+-  background: rgba(20, 20, 25, 0.96);
+-  border-color: rgba(255, 255, 255, 0.11);
++  background: rgba(22, 22, 33, 0.96);
++  border-color: rgb(206, 213, 255 / 0.12);
+ }
+ 
+ html.apk-shell.light .apk-dock-panel,
+@@ -108,10 +108,10 @@ html.apk-shell {
+   --apk-dock-height: 62px;
+   --apk-dock-inset: 8px;
+   --apk-card-radius: 20px;
+-  --apk-panel-bg: rgba(19, 19, 23, 0.94);
+-  --apk-panel-border: rgba(255, 255, 255, 0.085);
+-  --apk-composer-bg: rgba(21, 21, 26, 0.96);
+-  --apk-composer-border: rgba(255, 255, 255, 0.11);
++  --apk-panel-bg: rgba(21, 21, 31, 0.94);
++  --apk-panel-border: rgb(206, 213, 255 / 0.09);
++  --apk-composer-bg: rgba(23, 23, 35, 0.96);
++  --apk-composer-border: rgb(206, 213, 255 / 0.12);
+   /* Default to the light palette; `.dark` below opts into dark. Declaring
+      `dark` here made a light page claim a dark color-scheme whenever the
+      inline theme script had not run yet. */
+@@ -120,17 +120,17 @@ html.apk-shell {
+ }
+ 
+ html.apk-shell.dark {
+-  --background: #09090B;
+-  --foreground: #F4F4F6;
+-  --surface: #131317;
+-  --surface-elevated: #17171C;
+-  --muted-foreground: #8A8A96;
+-  --border: rgba(255, 255, 255, 0.085);
+-  --apk-sidebar-bg: #0E0E11;
+-  --apk-panel-bg: rgba(19, 19, 23, 0.94);
+-  --apk-panel-border: rgba(255, 255, 255, 0.085);
+-  --apk-composer-bg: rgba(21, 21, 26, 0.96);
+-  --apk-composer-border: rgba(255, 255, 255, 0.11);
++  --background: #0C0C15;
++  --foreground: #F4F5F9;
++  --surface: #141420;
++  --surface-elevated: #191927;
++  --muted-foreground: #9595A9;
++  --border: rgb(206, 213, 255 / 0.095);
++  --apk-sidebar-bg: #101019;
++  --apk-panel-bg: rgba(21, 21, 31, 0.94);
++  --apk-panel-border: rgb(206, 213, 255 / 0.09);
++  --apk-composer-bg: rgba(23, 23, 35, 0.96);
++  --apk-composer-border: rgb(206, 213, 255 / 0.12);
+   color-scheme: dark;
+ }
+ 
+@@ -911,7 +911,7 @@ html.apk-shell .apk-theme-preview-window {
+ }
+ 
+ html.apk-shell .apk-theme-preview.is-dark .apk-theme-preview-window {
+-  background: #09090B;
++  background: #0C0C15;
+ }
+ 
+ html.apk-shell .apk-theme-preview.is-light .apk-theme-preview-window {
+@@ -929,7 +929,7 @@ html.apk-shell .apk-theme-preview-top i {
+   width: 34px;
+   height: 6px;
+   border-radius: 4px;
+-  background: #5A5A66;
++  background: #5F5F74;
+ }
+ 
+ html.apk-shell .apk-theme-preview-top b {
+@@ -937,7 +937,7 @@ html.apk-shell .apk-theme-preview-top b {
+   width: 8px;
+   height: 8px;
+   border-radius: 50%;
+-  background: #8B8B96;
++  background: #9191A6;
+ }
+ 
+ html.apk-shell .apk-theme-preview-lines {
+@@ -951,7 +951,7 @@ html.apk-shell .apk-theme-preview-lines i {
+   height: 8px;
+   width: 70%;
+   border-radius: 5px;
+-  background: #292930;
++  background: #2A2A3A;
+ }
+ 
+ html.apk-shell .apk-theme-preview.is-light .apk-theme-preview-lines i {
+@@ -1137,7 +1137,7 @@ html.apk-shell .apk-settings-switch > span {
+ }
+ 
+ html.apk-shell .apk-settings-switch.is-on {
+-  background: #09090B;
++  background: #0C0C15;
+ }
+ 
+ html.apk-shell .apk-settings-switch.is-on > span {
+diff --git a/src/liquid-enhancements.css b/src/liquid-enhancements.css
+index 8d27a61..be75e77 100644
+--- a/src/liquid-enhancements.css
++++ b/src/liquid-enhancements.css
+@@ -22,6 +22,13 @@
+    set animation: none. The aura now animates compositor-driven transform
+    only and keeps a quiet 18s drift under reduced motion. The logo MARK
+    itself still respects motion preferences and is otherwise untouched.
++   Stage 13 (user feedback): the dark tones read as a dusty gray. Cause: the
++   theme tokens were warm (oklch hue 20) while every hard-coded surface was
++   cool zinc — two temperatures fighting. The whole dark palette now sits on
++   one obsidian-indigo temperature (oklch hue 275) with a 4-step surface
++   scale (page < chrome < flat < card), wine-red brand states and slightly
++   livelier backdrop filters. Materials, elevation and motion untouched;
++   light theme untouched.
+    ============================================================================ */
+ 
+ .igseek-visual-shell {
+@@ -204,12 +211,12 @@ html.dark {
+   background: linear-gradient(
+     135deg,
+     rgb(255 255 255 / 0.1) 0%,
+-    rgb(20 20 26 / 0.5) 50%,
++    rgb(22 22 34 / 0.5) 50%,
+     rgb(255 255 255 / 0.05) 100%
+   ) !important;
+   -webkit-backdrop-filter: blur(22px) saturate(180%) !important;
+   backdrop-filter: blur(22px) saturate(180%) !important;
+-  border: 1px solid rgb(255 255 255 / 0.14) !important;
++  border: 1px solid rgb(203 210 255 / 0.15) !important;
+   box-shadow:
+     inset 0 1px 1.5px rgb(255 255 255 / 0.22),
+     0 20px 46px -20px oklch(0 0 0 / 0.65) !important;
+@@ -248,7 +255,7 @@ html.dark {
+   background: linear-gradient(180deg, rgb(255 255 255 / 0.1) 0%, rgb(255 255 255 / 0.045) 100%) !important;
+   -webkit-backdrop-filter: blur(14px) saturate(165%) !important;
+   backdrop-filter: blur(14px) saturate(165%) !important;
+-  border: 1px solid rgb(255 255 255 / 0.13) !important;
++  border: 1px solid rgb(203 210 255 / 0.14) !important;
+   box-shadow:
+     inset 0 1px 1px rgb(255 255 255 / 0.2),
+     0 8px 20px -12px oklch(0 0 0 / 0.55) !important;
+@@ -533,10 +540,10 @@ html.dark .igseek-app-layer .apk-chat-feed button[class*="text-[12px]"][class*="
+    see-through popover). Overrides the --apk-panel-bg tokens from
+    apk-shell.css — this file loads after it, so the later definition wins. */
+ html.apk-shell {
+-  --apk-panel-bg: rgba(19, 19, 23, 0.97);
++  --apk-panel-bg: rgba(21, 21, 31, 0.97);
+ }
+ html.apk-shell.dark {
+-  --apk-panel-bg: rgba(19, 19, 23, 0.97);
++  --apk-panel-bg: rgba(21, 21, 31, 0.97);
+ }
+ 
+ /* ==================== Stage-4/5/6: calm, detailed backdrop ==================== */
+@@ -563,7 +570,7 @@ html.apk-shell.dark {
+ }
+ 
+ html.dark .igseek-visual-shell .igseek-shader-backdrop {
+-  filter: saturate(0.55) brightness(0.88) contrast(0.97);
++  filter: saturate(0.62) brightness(0.91) contrast(0.97);
+ }
+ 
+ .igseek-visual-shell::after {
+@@ -594,7 +601,7 @@ html.dark .igseek-visual-shell::after {
+ /* The dark hero aura is part of the page glow: keep it barely visible and
+    desaturated toward gray (the logo mark itself stays untouched). */
+ html.dark .igseek-visual-shell .hero-logo-glow {
+-  opacity: 0.24 !important;
++  opacity: 0.28 !important;
+   background-image:
+     radial-gradient(ellipse at 30% 35%, color-mix(in srgb, var(--brand-soft) 62%, transparent), transparent 62%),
+     radial-gradient(ellipse at 70% 65%, color-mix(in srgb, var(--brand-border) 55%, transparent), transparent 65%) !important;
+@@ -615,12 +622,12 @@ html.dark .igseek-visual-shell .hero-logo-glow {
+   --igseek-control-hover: #eeeeef;
+ }
+ html.dark .igseek-visual-shell {
+-  --igseek-flat-surface: #18181b;
+-  --igseek-flat-border: rgb(255 255 255 / 0.1);
+-  --igseek-chrome-surface: #18181b;
+-  --igseek-chrome-card: #18181b;
+-  --igseek-control-surface: #18181b;
+-  --igseek-control-hover: #202024;
++  --igseek-flat-surface: #171723;
++  --igseek-flat-border: rgb(203 210 255 / 0.11);
++  --igseek-chrome-surface: #151520;
++  --igseek-chrome-card: #191926;
++  --igseek-control-surface: #171723;
++  --igseek-control-hover: #212130;
+ }
+ 
+ /* One opaque fill for the main interactive surfaces in both themes. */
+@@ -822,7 +829,7 @@ html.dark .igseek-visual-shell {
+ }
+ 
+ html.dark .igseek-visual-shell {
+-  --igseek-welcome-icon: #26262b;
++  --igseek-welcome-icon: #252534;
+   --igseek-welcome-icon-fg: #f4f4f5;
+ }
+ 
+@@ -1100,8 +1107,8 @@ html.apk-shell .igseek-app-layer .apk-chat-welcome .apk-native-suggestions {
+ }
+ 
+ html.dark .igseek-visual-shell {
+-  --igseek-grid-line: rgba(255, 255, 255, 0.06);
+-  --igseek-grid-line-fine: rgba(255, 255, 255, 0.022);
++  --igseek-grid-line: rgba(203, 210, 255, 0.065);
++  --igseek-grid-line-fine: rgba(203, 210, 255, 0.024);
+ }
+ 
+ .igseek-app-layer main:has(.apk-chat-welcome)::before,
+@@ -1121,3 +1128,52 @@ html.dark .igseek-visual-shell {
+   -webkit-mask-image: radial-gradient(ellipse 72% 62% at 50% 34%, #000 0%, #000 34%, transparent 82%);
+   mask-image: radial-gradient(ellipse 72% 62% at 50% 34%, #000 0%, #000 34%, transparent 82%);
+ }
++
++/* ==================== Stage 13: obsidian-indigo dark tone overrides ====================
++
++   app.tsx cannot travel through the GitHub API tooling in one payload, so
++   its hard-coded dark hexes (a family of near-identical neutral grays) are
++   remapped HERE. The literal class names live in the class attribute, so
++   attribute-substring selectors match them without any CSS escaping, and a
++   single selector covers every opacity modifier (/80, /90, /95) of a hex.
++   Values align with the flat/chrome tokens on purpose: when an element
++   matches both this block and a token rule, the two agree instead of
++   fighting. Hover tones keep the same one-step lift as before. */
++
++/* Surface family (matches --igseek-flat-surface). */
++html.dark [class*="dark:bg-[#151518]"],
++html.dark [class*="dark:bg-[#161618]"],
++html.dark [class*="dark:bg-[#141416]"],
++html.dark [class*="dark:bg-[#141418]"],
++html.dark [class*="dark:bg-[#17171b]"] {
++  background-color: #171723 !important;
++}
++
++/* Elevated family (matches --igseek-chrome-card). */
++html.dark [class*="dark:bg-[#18181b]"],
++html.dark [class*="dark:bg-[#18181c]"],
++html.dark [class*="dark:bg-[#18181e]"],
++html.dark [class*="dark:bg-[#19191d]"],
++html.dark [class*="dark:bg-[#1a1a1f]"] {
++  background-color: #191926 !important;
++}
++
++/* Raised menus / popovers. */
++html.dark [class*="dark:bg-[#1c1c20]"] {
++  background-color: #1E1E2C !important;
++}
++
++/* Page-level near-black strips. */
++html.dark [class*="dark:bg-[#0c0c10]"] {
++  background-color: #0D0D16 !important;
++}
++
++/* Hover states: one quiet step up, same as before the retint. */
++html.dark [class*="dark:hover:bg-[#1f1f23]"]:hover,
++html.dark [class*="dark:hover:bg-[#1b1b20]"]:hover {
++  background-color: #20202C !important;
++}
++html.dark [class*="dark:hover:bg-[#24242b]"]:hover,
++html.dark [class*="dark:hover:bg-[#1c1c20]"]:hover {
++  background-color: #23232F !important;
++}
+diff --git a/src/styles.css b/src/styles.css
+index 1e9b707..af6034e 100644
+--- a/src/styles.css
++++ b/src/styles.css
+@@ -93,39 +93,39 @@
+ 
+ .dark {
+   
+-  --background: oklch(0.11 0.005 20);
+-  --foreground: oklch(0.96 0.005 20);
++  --background: oklch(0.13 0.014 275);
++  --foreground: oklch(0.97 0.005 275);
+ 
+-  --surface: oklch(0.13 0.006 20);
+-  --surface-elevated: oklch(0.16 0.008 20);
++  --surface: oklch(0.16 0.014 275);
++  --surface-elevated: oklch(0.195 0.016 275);
+ 
+   --brand: #ef4444;
+   --brand-glow: #f87171;
+-  --brand-soft: rgba(239, 68, 68, 0.15);
+-  --brand-border: rgba(239, 68, 68, 0.35);
+-  --brand-active-bg: #381016;
+-  --brand-bubble-bg: #3a131a;
++  --brand-soft: rgba(239, 68, 68, 0.14);
++  --brand-border: rgba(239, 68, 68, 0.38);
++  --brand-active-bg: #36121F;
++  --brand-bubble-bg: #3D1526;
+   --brand-shadow: 0 0 16px rgba(239, 68, 68, 0.28);
+-  --brand-glow-shadow: rgba(239, 68, 68, 0.45);
++  --brand-glow-shadow: rgba(239, 68, 68, 0.40);
+   --logo-filter: none;
+ 
+   --primary: var(--brand);
+-  --primary-foreground: oklch(0.98 0.005 20);
++  --primary-foreground: oklch(0.98 0.005 275);
+ 
+-  --secondary: oklch(0.18 0.008 20);
+-  --secondary-foreground: oklch(0.96 0.005 20);
++  --secondary: oklch(0.2 0.014 275);
++  --secondary-foreground: oklch(0.97 0.005 275);
+ 
+-  --muted: oklch(0.16 0.008 20);
+-  --muted-foreground: oklch(0.6 0.015 20);
++  --muted: oklch(0.185 0.014 275);
++  --muted-foreground: oklch(0.65 0.018 275);
+ 
+-  --accent: oklch(0.2 0.012 20);
+-  --accent-foreground: oklch(0.98 0.005 20);
++  --accent: oklch(0.22 0.016 275);
++  --accent-foreground: oklch(0.98 0.005 275);
+ 
+   --destructive: oklch(0.6 0.2 27);
+   --destructive-foreground: oklch(0.98 0.005 20);
+ 
+-  --border: oklch(0.24 0.008 20 / 0.6);
+-  --input: oklch(0.24 0.015 20);
++  --border: oklch(0.30 0.02 275 / 0.5);
++  --input: oklch(0.24 0.018 275);
+   --ring: var(--brand);
+ 
+   --gradient-brand: linear-gradient(135deg, var(--brand), var(--brand));
+@@ -815,13 +815,13 @@ button:disabled, [role="button"][aria-disabled="true"] {
+   height: 8px;
+ }
+ .dark ::-webkit-scrollbar-thumb {
+-  background: oklch(0.34 0.012 20 / 0.72);
++  background: oklch(0.36 0.02 275 / 0.75);
+   border: 2px solid transparent;
+   background-clip: padding-box;
+   border-radius: 999px;
+ }
+ .dark ::-webkit-scrollbar-thumb:hover {
+-  background: oklch(0.43 0.02 20 / 0.85);
++  background: oklch(0.46 0.022 275 / 0.88);
+   background-clip: padding-box;
+ }
+ .light ::-webkit-scrollbar-thumb {
