@@ -15,8 +15,8 @@ android {
         // site (https://i-gdeploy-luan.vercel.app, see
         // res/values/strings.xml); all UI updates ship through the web build,
         // not the APK.
-        versionCode 3
-        versionName "2.0.1-webview"
+        versionCode 4
+        versionName "2.1.0-widget"
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
     }
