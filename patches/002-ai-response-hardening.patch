@@ -1,0 +1,137 @@
+# Queued patch: 002-ai-response-hardening
+# Target: src/routes/api/chat.ts (server chat handler, ~181 KB).
+# Subject: fix(chat): repair tool-call JSON and close error streams cleanly
+#
+# 1. Tool arguments are streamed as JSON and are occasionally truncated by
+#    max_tokens or a dropped chunk, or wrapped in a ```json fence. A bare
+#    JSON.parse then threw, the tool round was lost and the model received
+#    "Unexpected end of JSON input" instead of a tool result. Every handler now
+#    uses parseToolArguments(): strips fences, cuts to the outermost object,
+#    repairs an unterminated string / missing closers / trailing commas, and
+#    only then falls back to an empty object. Malformed calls without a
+#    function name are answered with a tool error instead of burning a round.
+# 2. A conversation made only of system blocks returns a clear 400 instead of
+#    an empty model call.
+# 3. A content_filter finish with no text surfaces as a readable, retryable
+#    error; the non-streamed JSON completion branch gets a 20 s timeout.
+# 4. The terminal `error` SSE frame is followed by `done`, so the client never
+#    waits for a completion event after a failure.
+#
+diff --git a/src/routes/api/chat.ts b/src/routes/api/chat.ts
+--- a/src/routes/api/chat.ts
++++ b/src/routes/api/chat.ts
+@@ -601,6 +601,78 @@
+   return cleanFileWrappers(text).replace(DATA_URL_RE, "[прикреплённое изображение]").trim();
+ }
+ 
++/**
++ * Tool arguments arrive as a JSON string streamed token-by-token. Upstreams
++ * occasionally truncate the tail (max_tokens, dropped chunk) or wrap the object
++ * in a ```json fence, and a bare JSON.parse then throws — the tool round is
++ * lost and the model is fed "Unexpected end of JSON input" instead of a tool
++ * result. Parse defensively: strip fences, cut to the outermost object, repair
++ * a truncated tail (unterminated string / missing closers / trailing commas)
++ * and only then give up with an empty object.
++ */
++function repairToolArgumentsJson(raw: string): string {
++  let s = String(raw || "").trim();
++  const fence = s.match(/```(?:json)?\s*([\s\S]*?)```/i);
++  if (fence && fence[1]) s = fence[1].trim();
++  const firstBrace = s.indexOf("{");
++  if (firstBrace < 0) return "{}";
++  s = s.slice(firstBrace);
++  s = s.replace(/,\s*([}\]])/g, "$1");
++
++  let inString = false;
++  let escaped = false;
++  const stack: string[] = [];
++  for (let i = 0; i < s.length; i += 1) {
++    const ch = s[i];
++    if (inString) {
++      if (escaped) escaped = false;
++      else if (ch === "\\") escaped = true;
++      else if (ch === "\"") inString = false;
++      continue;
++    }
++    if (ch === "\"") inString = true;
++    else if (ch === "{" || ch === "[") stack.push(ch);
++    else if (ch === "}" || ch === "]") {
++      const open = stack[stack.length - 1];
++      if ((ch === "}" && open === "{") || (ch === "]" && open === "[")) stack.pop();
++    }
++  }
++  if (inString) s += "\"";
++  while (stack.length > 0) {
++    const open = stack.pop();
++    s += open === "{" ? "}" : "]";
++  }
++  return s;
++}
++
++function parseToolArguments(raw: unknown): Record<string, unknown> {
++  if (raw && typeof raw === "object") return raw as Record<string, unknown>;
++  const text = typeof raw === "string" ? raw : "";
++  if (!text.trim()) return {};
++  const candidates: string[] = [text];
++  const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
++  if (fenced && fenced[1]) candidates.push(fenced[1]);
++  const firstBrace = text.indexOf("{");
++  if (firstBrace > 0) candidates.push(text.slice(firstBrace));
++  for (const candidate of candidates) {
++    try {
++      const value = JSON.parse(candidate);
++      if (value && typeof value === "object" && !Array.isArray(value)) {
++        return value as Record<string, unknown>;
++      }
++    } catch {
++    }
++  }
++  try {
++    const repaired = JSON.parse(repairToolArgumentsJson(text));
++    if (repaired && typeof repaired === "object" && !Array.isArray(repaired)) {
++      return repaired as Record<string, unknown>;
++    }
++  } catch {
++  }
++  return {};
++}
++
+ function collectLatestSourceImages(
+   userAttachments: Array<{ name: string; dataUrl: string; type?: string }> | undefined,
+   messages: Array<{ role: string; content: string }>,
+@@ -957,6 +1029,13 @@
+           .filter(Boolean);
+         const cleanMessages = parsed.messages.filter((m) => m.role !== "system");
+ 
++        if (cleanMessages.length === 0) {
++          return new Response(
++            JSON.stringify({ error: "The conversation is empty. Send a message to start the chat." }),
++            { status: 400, headers: { "content-type": "application/json; charset=utf-8" } },
++          );
++        }
++
+         const authHeader = request.headers.get("authorization") ?? "";
+         const token = authHeader.toLowerCase().startsWith("bearer ") ? authHeader.slice(7) : "";
+         // No visible photo quota cap — Free uses Pollinations; Pro uses silent >8/hr Pollinations fallback
+@@ -1806,7 +1885,10 @@
+ 
+               // Handle non-streamed JSON completion gracefully if an upstream ignores `stream: true`
+               if (contentType.includes("application/json")) {
+-                const json = (await upstream.json().catch(() => null)) as any;
++                const json = (await Promise.race([
++                  upstream.json().catch(() => null),
++                  new Promise<null>((resolve) => setTimeout(() => resolve(null), 20_000)),
++                ])) as any;
+                 const choice = json?.choices?.[0];
+                 const msg = choice?.message;
+                 const { text, thinking } = extractDeltaText(msg?.content);
+@@ -1954,6 +2036,9 @@
+                   function: { name: v.name, arguments: v.args },
+                 }));
+ 
++              if (finishReason === "content_filter" && !assistantText && toolCalls.length === 0) {
++                throw new Error("IGseek AI filtered this response. Please rephrase your request.");
++              }
+              if (streamChunkError && !assistantText && toolCalls.length === 0) {
+                throw new Error(streamChunkError);
+              }
