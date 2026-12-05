@@ -45,4 +45,21 @@ for p in "${patches[@]}"; do
   fi
 done
 
+
+# ---------------------------------------------------------------------------
+# Structural transforms. The chat-handler hardening (tool-call argument
+# repair + error-stream fixes) travels as a verified transformer, not a
+# unified diff: chat.ts is a ~180 KB source that cannot be pushed in one
+# payload, and a diff's context lines proved too fragile (a single drifted
+# space made the patch warn-skip silently). The transformer checks every
+# replacement count and fails the build loudly on drift, so a half-patched
+# chat handler can never ship. It is idempotent and safe to re-run.
+if [ -f scripts/apply-chat-hardening.mjs ]; then
+  if command -v node >/dev/null 2>&1; then
+    node scripts/apply-chat-hardening.mjs || exit 1
+  else
+    echo "[apply-queued-patches] WARNING: node not found — skipping chat hardening transformer"
+  fi
+fi
+
 exit 0
