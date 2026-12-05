@@ -12,6 +12,7 @@ import {
 } from "./supabase-rest";
 import type { AuthedUser } from "./memory-server";
 import {
+  findKnownLicenseHashesByPrefix,
   getLicenseKeyDurationDays,
   hashLicenseKey,
   isKnownLicenseKeyHash,
@@ -762,6 +763,86 @@ async function fetchRedeemedKeyRecord(
 }
 
 /**
+ * Unsigned profile fields (`plan: "pro"`, `pro_lifetime`) are self-writable by
+ * the account owner through the Firebase client SDK, so they must never grant
+ * an entitlement on their own. A plan fallback is trusted only when its txn id
+ * points at one of the known license-key hashes AND the immutable
+ * `redeemed_keys/{hash}` record says this exact user redeemed it. The period is
+ * then rebuilt from that record, so editing `subscription_expires_at` in the
+ * profile cannot extend Pro.
+ */
+const FALLBACK_CORROBORATION_TTL_MS = 5 * 60_000;
+const fallbackCorroborationCache = new Map<
+  string,
+  { payload: SignedProofPayload | null; expiresAtMs: number }
+>();
+const fallbackCorroborationInFlight = new Map<string, Promise<SignedProofPayload | null>>();
+
+function licenseKeyPrefixFromTxn(txnId: string): string | null {
+  const match = String(txnId || "").match(/^key_([a-f0-9]{12})$/i);
+  return match ? match[1].toLowerCase() : null;
+}
+
+async function corroborateProfileFallback(
+  authed: AuthedUser,
+  fallback: SignedProofPayload | null,
+): Promise<SignedProofPayload | null> {
+  if (!fallback || !authed.isJwt) return null;
+  const prefix = licenseKeyPrefixFromTxn(fallback.txnId);
+  if (!prefix) return null;
+
+  const cacheKey = `${authed.id}:${prefix}`;
+  const cached = fallbackCorroborationCache.get(cacheKey);
+  if (cached && cached.expiresAtMs > Date.now()) return cached.payload;
+  const inFlight = fallbackCorroborationInFlight.get(cacheKey);
+  if (inFlight) return inFlight;
+
+  let transientFailure = false;
+  const task = (async () => {
+    const candidates = findKnownLicenseHashesByPrefix(prefix);
+    for (const candidate of candidates) {
+      const fetched = await fetchRedeemedKeyRecord(authed, candidate.hash);
+      if (fetched.transientError) {
+        transientFailure = true;
+        continue;
+      }
+      if (fetched.record?.redeemedBy !== authed.id) continue;
+      const parsedStart = Date.parse(fetched.record.redeemedAt);
+      if (!Number.isFinite(parsedStart) || parsedStart <= 0) continue;
+      // `redeemed_keys` is created through the client Firebase SDK, so a buyer
+      // can pre-write a far-future `redeemedAt`. Clamp the start to "now" and
+      // take the duration from the server-side registry, never from the doc.
+      const startedMs = Math.min(parsedStart, Date.now());
+      const durationDays = candidate.durationDays;
+      if (!durationDays) continue;
+      return {
+        uid: authed.id,
+        plan: "pro" as const,
+        txnId: fallback.txnId,
+        startedAt: startedMs,
+        expiresAt: startedMs + durationDays * DAY_MS,
+        durationDays,
+      };
+    }
+    return null;
+  })().finally(() => {
+    fallbackCorroborationInFlight.delete(cacheKey);
+  });
+
+  fallbackCorroborationInFlight.set(cacheKey, task);
+  const payload = await task;
+  // Never negative-cache a Firestore outage: the user should recover as soon
+  // as the corroboration endpoint is reachable again.
+  if (!transientFailure || payload) {
+    fallbackCorroborationCache.set(cacheKey, {
+      payload,
+      expiresAtMs: Date.now() + FALLBACK_CORROBORATION_TTL_MS,
+    });
+  }
+  return payload;
+}
+
+/**
  * Atomically claims a license key in Firestore via create-only POST
  * (`/redeemed_keys?documentId={keyHash}`).
  * If Firestore is temporarily over quota (429), falls back cleanly so the customer
@@ -819,14 +900,16 @@ async function claimKeyAtomicallyInFirestore(
         return {
           alreadyOwnedBySelf: true,
           originalRedeemedAt: existing.redeemedAt || redeemedAt,
-          durationDays: existing.durationDays || durationDays,
+          // Duration is canonical for this key (derived from the plaintext key
+          // by the caller); never trust the client-writable record value.
+          durationDays,
         };
       }
       markRedeemedLocally(
         keyHash,
         existing.redeemedBy,
         existing.redeemedAt || redeemedAt,
-        existing.durationDays || durationDays,
+        durationDays,
       );
       throw new LicenseKeyError("Этот ключ уже был использован другим аккаунтом.", 409);
     }
@@ -1384,7 +1467,12 @@ export async function resolveEffectiveUserTier(
   const profile = profileRes.status === "ok" ? profileRes.fields : null;
   const profileProofToken = profile?.subscription_proof || profile?.subscriptionProof || null;
   const verifiedProfile = verifySubscriptionProof(profileProofToken, authed.id);
-  const profileFallback = extractProfileFallbackSubscription(authed.id, profile, now);
+  const rawProfileFallback = extractProfileFallbackSubscription(authed.id, profile, now);
+  const profileFallback = {
+    active: await corroborateProfileFallback(authed, rawProfileFallback.active),
+    expired: rawProfileFallback.expired,
+    isLifetime: false,
+  };
   const authProof =
     !verifiedProfile && !profileFallback.active ? await fetchAuthAccountProof(authed) : null;
   const bestVerified =
@@ -1574,8 +1662,13 @@ export async function redeemLicenseKey(
     const localRecBefore = readLocalRedeemedStore()[keyHash];
     if (!options?.skipFirestore && localRecBefore && localRecBefore.redeemedBy === authed.id) {
       const origMs = localRecBefore.redeemedAt ? Date.parse(localRecBefore.redeemedAt) : now;
-      const validOrigMs = Number.isFinite(origMs) && origMs > 0 ? origMs : now;
-      const days = localRecBefore.durationDays || defaultDurationDays;
+      const validOrigMs = Math.min(
+        Number.isFinite(origMs) && origMs > 0 ? origMs : now,
+        now,
+      );
+      // Canonical duration from the server-side key registry; the local record
+      // may have been poisoned by a client-written Firestore document.
+      const days = defaultDurationDays;
       if (validOrigMs + days * DAY_MS > now) {
         recovered = true;
         recoveredStartedAtMs = validOrigMs;
@@ -1593,7 +1686,12 @@ export async function redeemLicenseKey(
       effectiveDurationDays = claim.durationDays || effectiveDurationDays;
       if (claim.alreadyOwnedBySelf) {
         const origMs = claim.originalRedeemedAt ? Date.parse(claim.originalRedeemedAt) : now;
-        const validOrigMs = Number.isFinite(origMs) && origMs > 0 ? origMs : now;
+        // A client-created record can carry a far-future redeemedAt; clamp it
+        // so the recovered period can never extend beyond a fresh purchase.
+        const validOrigMs = Math.min(
+          Number.isFinite(origMs) && origMs > 0 ? origMs : now,
+          now,
+        );
         if (validOrigMs + effectiveDurationDays * DAY_MS <= now) {
           throw new LicenseKeyError(
             `Срок действия этого ключа (${effectiveDurationDays} дней) уже истёк.`,
@@ -1675,7 +1773,7 @@ export async function redeemLicenseKey(
         }),
         saveAuthAccountProof(authed, proof),
       ]);
-      profileSynced = fsOk || authOk || true;
+      profileSynced = fsOk || authOk;
       if (!fsOk) SELF_HEAL_COOLDOWN.delete(authed.id);
     }
 
@@ -1849,7 +1947,12 @@ export async function getUserSubscriptionStatus(
   const profile = profileRes.status === "ok" ? profileRes.fields : null;
   const profileProofToken = profile?.subscription_proof || profile?.subscriptionProof || null;
   const verifiedProfile = verifySubscriptionProof(profileProofToken, authed.id);
-  const profileFallback = extractProfileFallbackSubscription(authed.id, profile, now);
+  const rawProfileFallback = extractProfileFallbackSubscription(authed.id, profile, now);
+  const profileFallback = {
+    active: await corroborateProfileFallback(authed, rawProfileFallback.active),
+    expired: rawProfileFallback.expired,
+    isLifetime: false,
+  };
   const localActive = findActiveLocalSubscriptionForUser(authed.id, now);
   const authActive =
     !verifiedProfile && !profileFallback.active && !verifiedHeader && !localActive
@@ -1877,7 +1980,7 @@ export async function getUserSubscriptionStatus(
     if (!verifiedProfile || profile?.plan !== "pro" || profileProofToken !== freshProof) {
       await healUserProfileIfNeeded(authed, verified, freshProof, {
         force: true,
-        preserveLifetime: profileFallback.isLifetime,
+        preserveLifetime: isLifetimePayload(verified, now),
       });
     }
     TIER_CACHE.set(authed.id, {

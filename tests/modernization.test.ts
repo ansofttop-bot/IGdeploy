@@ -62,6 +62,7 @@ import {
   LicenseKeyError,
   PRO_DURATION_DAYS,
   extractProfileFallbackSubscription,
+  getUserSubscriptionStatus,
   redeemLicenseKey,
   resetLocalLicenseKeyTestState,
   resolveEffectiveUserTier,
@@ -421,6 +422,61 @@ test("License Keys: contains 69 unique SHA-256 hashes (65 x 30d + 4 x 45d), acti
   resetLocalLicenseKeyTestState(testHash);
 });
 
+test("License Keys: a client-created redeemed_keys record cannot inflate duration or start date", async () => {
+  const key = "IGSK-M2CD-EFGH-2346";
+  const keyHash = hashLicenseKey(normalizeLicenseKey(key));
+  const uid = `key_tamper_${Date.now()}`;
+  const future = new Date(Date.now() + 300 * 86_400_000).toISOString();
+  const realFetch = globalThis.fetch;
+  let recordFetches = 0;
+  const json = (body: unknown, status = 200): Response =>
+    new Response(JSON.stringify(body), {
+      status,
+      headers: { "content-type": "application/json" },
+    });
+
+  resetLocalLicenseKeyTestState(keyHash);
+  globalThis.fetch = (async (input: any, init?: any) => {
+    const url = String(typeof input === "string" ? input : input?.url || "");
+    if (url.includes("identitytoolkit.googleapis.com")) return json({ users: [] });
+    if (url.includes("/redeemed_keys?")) return json({ error: { code: 409 } }, 409);
+    if (url.includes("/redeemed_keys/")) {
+      recordFetches += 1;
+      return json({
+        fields: {
+          redeemedBy: { stringValue: uid },
+          redeemedAt: { stringValue: future },
+          durationDays: { integerValue: "45" },
+        },
+      });
+    }
+    if (url.includes("/profiles/")) {
+      if (String(init?.method || "GET").toUpperCase() === "PATCH") return json({});
+      return json({}, 404);
+    }
+    return json({}, 404);
+  }) as typeof fetch;
+
+  try {
+    const result = await redeemLicenseKey(
+      { id: uid, token: "fake.jwt.token", isJwt: true } as any,
+      key,
+      { extraAllowedHashes: new Set([keyHash]) },
+    );
+    assert.ok(recordFetches > 0, "the pre-created record must be inspected");
+    assert.equal(result.redeemed, true);
+    assert.equal(result.subscription.isPro, true);
+    assert.equal(result.subscription.durationDays, PRO_DURATION_DAYS);
+    assert.ok(
+      result.subscription.daysLeft <= PRO_DURATION_DAYS,
+      "future redeemedAt and durationDays=45 must not extend a 30-day key",
+    );
+  } finally {
+    globalThis.fetch = realFetch;
+    resetLocalLicenseKeyTestState(keyHash);
+  }
+});
+
 test("Subscription Sync: GET /api/subscription returns 401 on expired/invalid Bearer token and 200 Free when anonymous", async () => {
   const anonRes = await handleSubscriptionRequest(
     new Request("https://igseek.app/api/subscription", { method: "GET" }),
@@ -463,6 +519,171 @@ test("Subscription Sync: extractProfileFallbackSubscription recovers pro_lifetim
   );
   assert.equal(expiredPro.active, null);
   assert.ok(expiredPro.expired);
+});
+
+test("Subscription Security: self-written profile Pro is rejected unless redeemed_keys corroborates it; signed proof still grants Pro", async () => {
+  const realFetch = globalThis.fetch;
+  const knownHash = [...PRO_LICENSE_KEY_HASHES][0];
+  const guessedTxnId = `key_${knownHash.slice(0, 12)}`;
+  const profileByUid = new Map<string, Record<string, unknown>>();
+  const redeemedByHash = new Map<
+    string,
+    { redeemedBy: string; redeemedAt: string; durationDays: number }
+  >();
+
+  const json = (body: unknown, status = 200): Response =>
+    new Response(JSON.stringify(body), {
+      status,
+      headers: { "content-type": "application/json" },
+    });
+  const toFirestoreFields = (fields: Record<string, unknown>) => ({
+    fields: Object.fromEntries(
+      Object.entries(fields).map(([key, value]) => [
+        key,
+        typeof value === "boolean"
+          ? { booleanValue: value }
+          : typeof value === "number"
+            ? { integerValue: String(value) }
+            : { stringValue: String(value) },
+      ]),
+    ),
+  });
+
+  globalThis.fetch = (async (input: any, init?: any) => {
+    const url = String(typeof input === "string" ? input : input?.url || "");
+    if (url.includes("identitytoolkit.googleapis.com")) {
+      return json({ users: [] });
+    }
+    const profileMatch = url.match(/\/profiles\/([^?/]+)/);
+    if (profileMatch) {
+      const uid = decodeURIComponent(profileMatch[1]);
+      if (String(init?.method || "GET").toUpperCase() === "PATCH") return json({});
+      const fields = profileByUid.get(uid);
+      return fields ? json(toFirestoreFields(fields)) : json({}, 404);
+    }
+    const keyMatch = url.match(/\/redeemed_keys\/([^?/]+)/);
+    if (keyMatch) {
+      const record = redeemedByHash.get(decodeURIComponent(keyMatch[1]));
+      return record ? json(toFirestoreFields(record as any)) : json({}, 404);
+    }
+    return json({});
+  }) as typeof fetch;
+
+  try {
+    const now = Date.now();
+    const farFuture = new Date(now + 500 * 86_400_000).toISOString();
+    const token = "test-firebase-jwt";
+
+    // 1) Owner-writable `pro_lifetime` flag with a guessed key txn, but no
+    //    immutable redeemed_keys record -> must stay Free.
+    const spoofLifetimeUid = `sec_spoof_life_${now}`;
+    profileByUid.set(spoofLifetimeUid, {
+      plan: "pro",
+      pro_lifetime: true,
+      subscription_expires_at: farFuture,
+      subscription_txn_id: guessedTxnId,
+    });
+    const spoofedLifetime = await getUserSubscriptionStatus({
+      id: spoofLifetimeUid,
+      token,
+      isJwt: true,
+    } as any);
+    assert.equal(
+      spoofedLifetime.isPro,
+      false,
+      "unsigned pro_lifetime/profile plan must not grant Pro",
+    );
+
+    // 2) Owner-writable `plan: "pro"` with a far-future expiry, still unsigned
+    //    and without a redemption record -> must stay Free.
+    const spoofPlanUid = `sec_spoof_plan_${now}`;
+    profileByUid.set(spoofPlanUid, {
+      plan: "pro",
+      subscription_status: "active",
+      subscription_expires_at: farFuture,
+      subscription_txn_id: guessedTxnId,
+    });
+    const spoofedPlan = await getUserSubscriptionStatus({
+      id: spoofPlanUid,
+      token,
+      isJwt: true,
+    } as any);
+    assert.equal(spoofedPlan.isPro, false, "unsigned plan:pro must not grant Pro");
+
+    // 3) A real redeemed_keys record for this user makes the fallback valid,
+    //    and the period is rebuilt from redeemedAt/durationDays instead of the
+    //    profile's tampered far-future expiry.
+    const legitUid = `sec_legit_${now}`;
+    const redeemedAt = new Date(now - 2 * 86_400_000).toISOString();
+    profileByUid.set(legitUid, {
+      plan: "pro",
+      subscription_expires_at: farFuture,
+      subscription_txn_id: guessedTxnId,
+    });
+    redeemedByHash.set(knownHash, { redeemedBy: legitUid, redeemedAt, durationDays: 30 });
+    const legit = await getUserSubscriptionStatus({
+      id: legitUid,
+      token,
+      isJwt: true,
+    } as any);
+    assert.equal(legit.isPro, true, "corroborated redemption must grant Pro");
+    assert.ok(
+      legit.daysLeft <= 30,
+      "expiry must be recomputed from the immutable redemption record",
+    );
+
+    // 3b) `redeemed_keys` is written through the client Firebase SDK, so a
+    //     buyer can pre-write a far-future redeemedAt and an inflated
+    //     durationDays. The server must clamp the date and use the canonical
+    //     key duration, never the document's values.
+    const tamperHash = [...PRO_LICENSE_KEY_HASHES].find(
+      (hash) => hash !== knownHash && !COMPENSATION_45D_KEY_HASHES.has(hash),
+    );
+    assert.ok(tamperHash);
+    const tamperUid = `sec_tamper_${now}`;
+    profileByUid.set(tamperUid, {
+      plan: "pro",
+      subscription_expires_at: farFuture,
+      subscription_txn_id: `key_${tamperHash!.slice(0, 12)}`,
+    });
+    redeemedByHash.set(tamperHash!, {
+      redeemedBy: tamperUid,
+      redeemedAt: new Date(now + 300 * 86_400_000).toISOString(),
+      durationDays: 45,
+    });
+    const tampered = await getUserSubscriptionStatus({
+      id: tamperUid,
+      token,
+      isJwt: true,
+    } as any);
+    assert.equal(tampered.isPro, true);
+    assert.ok(
+      tampered.daysLeft <= 30,
+      "future redeemedAt and inflated durationDays must not extend Pro",
+    );
+
+    // 4) A signed proof stored in the profile is still trusted without a
+    //    redeemed_keys lookup (payment providers never write that record).
+    const signedUid = `sec_signed_${now}`;
+    const proof = signSubscriptionProof({
+      uid: signedUid,
+      plan: "pro",
+      txnId: "key_signed_provider",
+      startedAt: now - 86_400_000,
+      expiresAt: now + 29 * 86_400_000,
+      durationDays: 30,
+    });
+    profileByUid.set(signedUid, { plan: "pro", subscription_proof: proof });
+    const signed = await getUserSubscriptionStatus({
+      id: signedUid,
+      token,
+      isJwt: true,
+    } as any);
+    assert.equal(signed.isPro, true, "valid signed proof must still grant Pro");
+    assert.ok(typeof signed.proof === "string" && signed.proof.includes("."));
+  } finally {
+    globalThis.fetch = realFetch;
+  }
 });
 
 test("PostgreSQL Migrations: UP and DOWN SQL files contain strict RLS and rollback", () => {

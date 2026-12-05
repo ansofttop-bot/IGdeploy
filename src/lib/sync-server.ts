@@ -33,6 +33,58 @@ const SYNC_DOCS_FILE = path.join(getWritableDataDir(), "cloud-sync-docs.json");
 type LocalSyncStore = Record<string, Record<string, Record<string, Record<string, any>>>>;
 // Shape: store[userId][collection][docId] = docData
 
+const SYNC_FIELD_RE = /^[A-Za-z0-9_]{1,64}$/;
+
+function isSyncScalar(value: unknown): value is string | number | boolean | null {
+  return (
+    value === null ||
+    typeof value === "string" ||
+    typeof value === "number" ||
+    typeof value === "boolean"
+  );
+}
+
+function syncDocTimestamp(doc: Record<string, any> | undefined): number {
+  if (!doc) return 0;
+  for (const candidate of [doc.updated_at, doc.updatedAt, doc.created_at, doc.createdAt]) {
+    const ms =
+      typeof candidate === "number"
+        ? candidate
+        : typeof candidate === "string"
+          ? Date.parse(candidate)
+          : NaN;
+    if (Number.isFinite(ms) && ms > 0) return ms;
+  }
+  return 0;
+}
+
+/**
+ * Merges a document from one storage tier into the result map.
+ * Sources are read local -> Supabase -> Postgres, but the most recently edited
+ * copy must win regardless of read order; otherwise a stale Postgres row can
+ * overwrite a newer Supabase save (or vice versa) and deleted/edited messages
+ * reappear after a refresh.
+ */
+function mergeSyncedDoc(
+  byId: Map<string, Record<string, any>>,
+  id: string,
+  doc: Record<string, any>,
+): void {
+  const existing = byId.get(id);
+  if (!existing) {
+    byId.set(id, doc);
+    return;
+  }
+  const existingTs = syncDocTimestamp(existing);
+  const incomingTs = syncDocTimestamp(doc);
+  // On a tie (including documents with no timestamp) keep the local copy:
+  // both tiers are equally stale, and the local store is the write-through
+  // mirror of the newest client edit.
+  if (incomingTs > existingTs) {
+    byId.set(id, doc);
+  }
+}
+
 function getMemorySyncStore(): LocalSyncStore {
   const g = globalThis as typeof globalThis & { __igseekCloudSyncStore?: LocalSyncStore };
   if (!g.__igseekCloudSyncStore) {
@@ -118,7 +170,7 @@ export async function listSyncedDocs(
       const msgChatId = String(raw?.chat_id || raw?.chatId || "");
       if (msgChatId !== opts.chatId) continue;
     }
-    byId.set(id, { id, ...raw });
+    mergeSyncedDoc(byId, id, { id, ...raw });
   }
 
   // 2. Merge from Supabase PostgREST if NEXT_PUBLIC_SUPABASE_URL + NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY are set
@@ -142,7 +194,7 @@ export async function listSyncedDocs(
         const id = String(r?.doc_id || "");
         const data = r?.data && typeof r.data === "object" ? r.data : {};
         if (id) {
-          byId.set(id, { id, ...data });
+          mergeSyncedDoc(byId, id, { id, ...data });
         }
       }
     }
@@ -168,7 +220,7 @@ export async function listSyncedDocs(
         const id = String(r.doc_id || "");
         const data = r.data && typeof r.data === "object" ? r.data : {};
         if (id) {
-          byId.set(id, { id, ...data });
+          mergeSyncedDoc(byId, id, { id, ...data });
         }
       }
     } catch {
@@ -259,6 +311,10 @@ export async function deleteSyncedDocs(
   if (!userId || !ALLOWED_SYNC_COLLECTIONS.has(collection)) return 0;
   let removed = 0;
 
+  const safeField =
+    opts.field && SYNC_FIELD_RE.test(opts.field) && isSyncScalar(opts.value)
+      ? opts.field
+      : null;
   const store = getMemorySyncStore();
   const userCol = store[userId]?.[collection];
   if (userCol) {
@@ -266,7 +322,7 @@ export async function deleteSyncedDocs(
       const matchDoc = opts.docId && id === opts.docId;
       const matchChat =
         opts.chatId && (raw?.chat_id === opts.chatId || raw?.chatId === opts.chatId || (collection === "chats" && id === opts.chatId));
-      const matchField = opts.field && opts.value !== undefined && raw?.[opts.field] === opts.value;
+      const matchField = safeField && raw?.[safeField] === opts.value;
       if (matchDoc || matchChat || matchField) {
         delete userCol[id];
         removed += 1;
@@ -296,6 +352,22 @@ export async function deleteSyncedDocs(
         },
         { "x-igseek-tenant": userId },
       );
+    } else if (
+      opts.field &&
+      SYNC_FIELD_RE.test(opts.field) &&
+      opts.value !== undefined &&
+      isSyncScalar(opts.value)
+    ) {
+      // Bulk deletes (e.g. all messages of a chat) must reach the remote tiers,
+      // otherwise removed documents are re-downloaded on the next sync.
+      const filter: Record<string, string> = {
+        user_id: `eq.${userId}`,
+        collection: `eq.${collection}`,
+        [`data->>${opts.field}`]: opts.value === null ? "is.null" : `eq.${String(opts.value)}`,
+      };
+      await supabaseRestDelete("igseek_cloud_docs", filter, {
+        "x-igseek-tenant": userId,
+      });
     }
   }
 
@@ -312,6 +384,23 @@ export async function deleteSyncedDocs(
           `DELETE FROM igseek_cloud_docs WHERE user_id = $1 AND collection = $2 AND (chat_id = $3 OR doc_id = $3)`,
           [userId, collection, opts.chatId],
         );
+      } else if (
+        opts.field &&
+        SYNC_FIELD_RE.test(opts.field) &&
+        opts.value !== undefined &&
+        isSyncScalar(opts.value)
+      ) {
+        if (opts.value === null) {
+          await pool.query(
+            `DELETE FROM igseek_cloud_docs WHERE user_id = $1 AND collection = $2 AND (data->>$3::text) IS NULL`,
+            [userId, collection, opts.field],
+          );
+        } else {
+          await pool.query(
+            `DELETE FROM igseek_cloud_docs WHERE user_id = $1 AND collection = $2 AND (data->>$3::text) = $4`,
+            [userId, collection, opts.field, String(opts.value)],
+          );
+        }
       }
     } catch {
       // ignore

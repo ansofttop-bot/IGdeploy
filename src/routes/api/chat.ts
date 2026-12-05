@@ -26,6 +26,15 @@ import {
 import { callGroqFreeText } from "../../lib/groq-free";
 import { routeChatStream } from "../../lib/ai-router";
 import { generateImageWithOpenRouter } from "../../lib/openrouter-image";
+import {
+  DAILY_PHOTO_LIMIT,
+  checkServerPhotoQuota,
+  consumeServerPhotoQuota,
+  evaluateProHourlyImageRoute,
+  recordProHourlyImageGeneration,
+  releaseServerPhotoQuota,
+  resolvePhotoQuotaActorKey,
+} from "../../lib/photo-limits-server";
 import { sanitizeErrorForUser } from "../../lib/error-sanitizer";
 import { resolveEffectiveUserTier } from "../../lib/subscription-server";
 import { searchWebLive, searchWebRich } from "../../lib/web-search";
@@ -1225,24 +1234,98 @@ export async function handleChatPost(request: Request): Promise<Response> {
             const isProUser = userTierInfo.isPro;
             const useFreeModels = !isProUser;
 
-            // Direct Image Mode (/img, /imagine, or explicit imageMode flag from mobile/web)
-            const FREE_IMAGE_DAILY_LIMIT = 5;
-            const freeImageUsed = Math.max(0, Number(parsed.imageQuota?.used ?? 0));
-            const freeImageResetAt =
-              parsed.imageQuota?.resetAt && parsed.imageQuota.resetAt > Date.now()
+            // Server-authoritative photo quota. The client hint is only used to
+            // migrate usage from older installs; the server must increment on
+            // every successful generation so clearing local storage cannot
+            // grant unlimited free images.
+            const FREE_IMAGE_DAILY_LIMIT = DAILY_PHOTO_LIMIT;
+            const photoQuotaActorKey = resolvePhotoQuotaActorKey(
+              request,
+              authed?.id,
+              parsed.deviceFp,
+            );
+            const initialPhotoQuota = !isProUser
+              ? checkServerPhotoQuota(photoQuotaActorKey, parsed.imageQuota)
+              : null;
+            let freeImageUsed = initialPhotoQuota?.used ?? 0;
+            let freeImageResetAt =
+              initialPhotoQuota?.resetAt ||
+              (parsed.imageQuota?.resetAt && parsed.imageQuota.resetAt > Date.now()
                 ? parsed.imageQuota.resetAt
-                : Date.now() + 24 * 60 * 60 * 1000;
+                : Date.now() + 24 * 60 * 60 * 1000);
+            let proFallbackNotified = false;
+
+            /**
+             * Atomically checks the free daily quota and reserves one slot
+             * before the (slow) image request starts. Reserving synchronously
+             * prevents two parallel requests from both passing the check and
+             * generating a 6th/7th image.
+             */
+            const beginFreeImageGeneration = (): boolean => {
+              if (isProUser) return true;
+              const checked = checkServerPhotoQuota(
+                photoQuotaActorKey,
+                parsed.imageQuota,
+              );
+              freeImageUsed = checked.used;
+              if (checked.resetAt > 0) freeImageResetAt = checked.resetAt;
+              if (!checked.allowed) return false;
+              const reserved = consumeServerPhotoQuota(
+                photoQuotaActorKey,
+                parsed.imageQuota,
+              );
+              freeImageUsed = reserved.used;
+              if (reserved.resetAt > 0) freeImageResetAt = reserved.resetAt;
+              return true;
+            };
+
+            const sendFreePhotoUsage = (): void => {
+              if (isProUser) return;
+              send(
+                "photo_usage",
+                JSON.stringify({
+                  used: freeImageUsed,
+                  limit: FREE_IMAGE_DAILY_LIMIT,
+                  resetAt: freeImageResetAt,
+                }),
+              );
+            };
+
+            const rollbackFreeImageQuota = (): void => {
+              if (isProUser) return;
+              const released = releaseServerPhotoQuota(photoQuotaActorKey);
+              freeImageUsed = released.used;
+              if (released.resetAt > 0) freeImageResetAt = released.resetAt;
+            };
+
+            const shouldUseProImageFallback = (): boolean => {
+              if (!isProUser) return false;
+              const route = evaluateProHourlyImageRoute(photoQuotaActorKey);
+              if (!route.usePollinationsFallback) return false;
+              if (!proFallbackNotified) {
+                proFallbackNotified = true;
+                send(
+                  "image_fallback_notice",
+                  JSON.stringify({
+                    message: `IGseek Pro studio limit (${route.limit} images/hour) reached. Using the fast IGseek image model — full quality returns in ~${route.retryAfterMinutes} min.`,
+                    retryAfterMinutes: route.retryAfterMinutes,
+                    limit: route.limit,
+                  }),
+                );
+              }
+              return true;
+            };
 
             const explicitImgCmd =
               parsed.imageMode ||
               /^\/(img|imagine)\s+/i.test(lastUserMessage.trim());
             if (!isEngineRequest && explicitImgCmd) {
-              if (!isProUser && freeImageUsed >= FREE_IMAGE_DAILY_LIMIT) {
+              if (!beginFreeImageGeneration()) {
                 send(
                   "image_limit",
                   JSON.stringify({
                     scope: "image",
-                    used: FREE_IMAGE_DAILY_LIMIT,
+                    used: freeImageUsed,
                     limit: FREE_IMAGE_DAILY_LIMIT,
                     resetAt: freeImageResetAt,
                   }),
@@ -1251,6 +1334,8 @@ export async function handleChatPost(request: Request): Promise<Response> {
                 safeClose();
                 return;
               }
+              const reservedFreeSlot = !isProUser;
+              let imageDelivered = false;
               try {
                 const rawImgPrompt = lastUserMessage
                   .replace(/^\/(img|imagine)\s+/i, "")
@@ -1265,12 +1350,14 @@ export async function handleChatPost(request: Request): Promise<Response> {
                 const imageTitle = rawImgPrompt.slice(0, 64);
                 send("image_start", JSON.stringify({ title: imageTitle, prompt: rawImgPrompt }));
 
+                const useFallbackModel = shouldUseProImageFallback();
                 const imgResult = await generateImageWithOpenRouter({
                   prompt: rawImgPrompt,
                   tier: isProUser ? "pro" : "free",
                   referenceImages: isProUser ? refImages : [],
                   mode: isProUser && refImages.length > 0 ? "edit" : "generate",
                   signal: streamAbort.signal,
+                  forcePollinations: useFallbackModel,
                 });
 
                 const imageObj: GeneratedImage = {
@@ -1280,6 +1367,11 @@ export async function handleChatPost(request: Request): Promise<Response> {
                   dataUrl: imgResult.dataUrl,
                 };
                 send("image", JSON.stringify(imageObj));
+                imageDelivered = true;
+                if (!useFallbackModel) {
+                  if (isProUser) recordProHourlyImageGeneration(photoQuotaActorKey);
+                  else sendFreePhotoUsage();
+                }
                 const refNote =
                   !isProUser && refImages.length > 0
                     ? "\n\n*(Reference-image conditioning is available on IGseek Pro — generated from text prompt on Free plan.)*"
@@ -1292,6 +1384,7 @@ export async function handleChatPost(request: Request): Promise<Response> {
                 safeClose();
                 return;
               } catch (imgErr: any) {
+                if (reservedFreeSlot && !imageDelivered) rollbackFreeImageQuota();
                 if (streamAbort.signal.aborted || imgErr?.name === "AbortError") {
                   safeClose();
                   return;
@@ -2384,13 +2477,15 @@ YOU HAVE ACTIVE BUILT-IN TOOLS IN THIS CHAT. Whenever the user asks for an image
                       });
                     }
                   } else if (tc.function.name === "generate_image") {
+                    let reservedFreeSlot = false;
+                    let imageDelivered = false;
                     try {
-                      if (!isProUser && freeImageUsed >= FREE_IMAGE_DAILY_LIMIT) {
+                      if (!beginFreeImageGeneration()) {
                         send(
                           "image_limit",
                           JSON.stringify({
                             scope: "image",
-                            used: FREE_IMAGE_DAILY_LIMIT,
+                            used: freeImageUsed,
                             limit: FREE_IMAGE_DAILY_LIMIT,
                             resetAt: freeImageResetAt,
                           }),
@@ -2405,6 +2500,7 @@ YOU HAVE ACTIVE BUILT-IN TOOLS IN THIS CHAT. Whenever the user asks for an image
                         });
                         continue;
                       }
+                      reservedFreeSlot = !isProUser;
                       const parsedArgs = JSON.parse(tc.function.arguments) as {
                         title?: string;
                         prompt?: string;
@@ -2418,12 +2514,14 @@ YOU HAVE ACTIVE BUILT-IN TOOLS IN THIS CHAT. Whenever the user asks for an image
                         .filter((a) => a.dataUrl?.startsWith("data:image/"))
                         .map((a) => ({ dataUrl: a.dataUrl, mimeType: a.type }));
 
+                      const useFallbackModel = shouldUseProImageFallback();
                       const generated = await generateImageWithOpenRouter({
                         prompt: parsedArgs.prompt,
                         tier: isProUser ? "pro" : "free",
                         referenceImages: isProUser ? attachedReferenceImages : [],
                         mode: "generate",
                         signal: streamAbort.signal,
+                        forcePollinations: useFallbackModel,
                       });
                       const dataUrl = generated.dataUrl;
 
@@ -2443,6 +2541,11 @@ YOU HAVE ACTIVE BUILT-IN TOOLS IN THIS CHAT. Whenever the user asks for an image
                         dataUrl,
                       };
                       send("image", JSON.stringify(image));
+                      imageDelivered = true;
+                      if (!useFallbackModel) {
+                        if (isProUser) recordProHourlyImageGeneration(photoQuotaActorKey);
+                        else sendFreePhotoUsage();
+                      }
                       followupMessages.push({
                         role: "tool",
                         tool_call_id: tc.id,
@@ -2455,6 +2558,7 @@ YOU HAVE ACTIVE BUILT-IN TOOLS IN THIS CHAT. Whenever the user asks for an image
                         }),
                       });
                     } catch (e) {
+                      if (reservedFreeSlot && !imageDelivered) rollbackFreeImageQuota();
                       if (streamAbort.signal.aborted || (e as Error)?.name === "AbortError") throw e;
                       const errMsg = (e as Error).message || "Image generation failed";
                       send("image_error", JSON.stringify({ message: errMsg }));
@@ -2465,13 +2569,15 @@ YOU HAVE ACTIVE BUILT-IN TOOLS IN THIS CHAT. Whenever the user asks for an image
                       });
                     }
                   } else if (tc.function.name === "edit_image") {
+                    let reservedFreeSlot = false;
+                    let imageDelivered = false;
                     try {
-                      if (!isProUser && freeImageUsed >= FREE_IMAGE_DAILY_LIMIT) {
+                      if (!beginFreeImageGeneration()) {
                         send(
                           "image_limit",
                           JSON.stringify({
                             scope: "image",
-                            used: FREE_IMAGE_DAILY_LIMIT,
+                            used: freeImageUsed,
                             limit: FREE_IMAGE_DAILY_LIMIT,
                             resetAt: freeImageResetAt,
                           }),
@@ -2486,6 +2592,7 @@ YOU HAVE ACTIVE BUILT-IN TOOLS IN THIS CHAT. Whenever the user asks for an image
                         });
                         continue;
                       }
+                      reservedFreeSlot = !isProUser;
                       const parsedArgs = JSON.parse(tc.function.arguments) as {
                         title?: string;
                         prompt?: string;
@@ -2501,12 +2608,14 @@ YOU HAVE ACTIVE BUILT-IN TOOLS IN THIS CHAT. Whenever the user asks for an image
                       const imageTitle = String(parsedArgs.title ?? "Edited image");
                       send("image_start", JSON.stringify({ title: imageTitle, prompt: parsedArgs.prompt }));
 
+                      const useFallbackModel = shouldUseProImageFallback();
                       const edited = await generateImageWithOpenRouter({
                         prompt: parsedArgs.prompt,
                         tier: isProUser ? "pro" : "free",
                         referenceImages: isProUser ? sourceImages : [],
                         mode: isProUser && sourceImages.length > 0 ? "edit" : "generate",
                         signal: streamAbort.signal,
+                        forcePollinations: useFallbackModel,
                       });
                       const editedDataUrl = edited.dataUrl;
 
@@ -2526,6 +2635,11 @@ YOU HAVE ACTIVE BUILT-IN TOOLS IN THIS CHAT. Whenever the user asks for an image
                         dataUrl: editedDataUrl,
                       };
                       send("image", JSON.stringify(image));
+                      imageDelivered = true;
+                      if (!useFallbackModel) {
+                        if (isProUser) recordProHourlyImageGeneration(photoQuotaActorKey);
+                        else sendFreePhotoUsage();
+                      }
                       followupMessages.push({
                         role: "tool",
                         tool_call_id: tc.id,
@@ -2538,6 +2652,7 @@ YOU HAVE ACTIVE BUILT-IN TOOLS IN THIS CHAT. Whenever the user asks for an image
                         }),
                       });
                     } catch (e) {
+                      if (reservedFreeSlot && !imageDelivered) rollbackFreeImageQuota();
                       if (streamAbort.signal.aborted || (e as Error)?.name === "AbortError") throw e;
                       const errMsg = (e as Error).message || "Image editing failed";
                       send("image_error", JSON.stringify({ message: errMsg }));

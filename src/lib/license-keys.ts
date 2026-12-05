@@ -281,6 +281,30 @@ export function isKnownLicenseKeyHash(
   return parseEnvHashSet(process.env.EXTRA_PRO_45D_KEY_HASHES).has(clean);
 }
 
+/**
+ * Returns every statically known key hash matching a 12-char prefix together
+ * with its canonical duration. Used to corroborate unsigned profile fields:
+ * the duration must come from the server-side key registry, never from the
+ * client-writable `redeemed_keys` document.
+ */
+export function findKnownLicenseHashesByPrefix(
+  prefix: string,
+): Array<{ hash: string; durationDays: number }> {
+  const clean = String(prefix || "").trim().toLowerCase();
+  if (!/^[a-f0-9]{1,64}$/.test(clean)) return [];
+  const hashes = new Set<string>([
+    ...PRO_LICENSE_KEY_HASHES,
+    ...COMPENSATION_45D_KEY_HASHES,
+    ...CUSTOM_DURATION_KEY_HASHES.keys(),
+    ...parseEnvHashSet(process.env.EXTRA_PRO_KEY_HASHES),
+    ...parseEnvHashSet(process.env.EXTRA_PRO_45D_KEY_HASHES),
+  ]);
+  return [...hashes]
+    .filter((hash) => hash.startsWith(clean))
+    .sort()
+    .map((hash) => ({ hash, durationDays: getLicenseKeyDurationDays(hash) }));
+}
+
 export function getLicenseKeyDurationDays(keyHash: string, normalizedKey?: string): number {
   const clean = String(keyHash || "").trim().toLowerCase();
   const customDays = CUSTOM_DURATION_KEY_HASHES.get(clean);

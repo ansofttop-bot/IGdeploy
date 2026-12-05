@@ -1644,11 +1644,11 @@ const DICT: Record<string, Dict> = {
     fr: "Limite quotidienne de photos épuisée",
     ar: "تم استنفاد الحد اليومي للصور",
   },
-  "You have used all 8 daily photo generations and edits. Limits renew automatically every 24 hours, and text chat remains unlimited.": {
-    ru: "Вы использовали все 8 бесплатных генераций и правок фото за сутки. Лимит обновится автоматически через 24 часа, а текстовый чат остаётся безлимитным.",
-    es: "Has usado las 8 generaciones y ediciones diarias de fotos. El límite se renueva automáticamente cada 24 horas y el chat de texto sigue siendo ilimitado.",
-    fr: "Vous avez utilisé les 8 générations et retouches photo quotidiennes. La limite se réinitialise automatiquement toutes les 24 heures et le chat texte reste illimité.",
-    ar: "لقد استخدمت جميع الـ 8 عمليات توليد وتعديل للصور اليومية. يتجدد الحد تلقائيًا كل 24 ساعة، وتبقى المحادثة النصية غير محدودة.",
+  "You have used all 5 daily photo generations and edits. Limits renew automatically every 24 hours, and text chat remains unlimited.": {
+    ru: "Вы использовали все 5 бесплатных генераций и правок фото за сутки. Лимит обновится автоматически через 24 часа, а текстовый чат остаётся безлимитным.",
+    es: "Has usado las 5 generaciones y ediciones diarias de fotos. El límite se renueva automáticamente cada 24 horas y el chat de texto sigue siendo ilimitado.",
+    fr: "Vous avez utilisé les 5 générations et retouches photo quotidiennes. La limite se réinitialise automatiquement toutes les 24 heures et le chat texte reste illimité.",
+    ar: "لقد استخدمت جميع الـ 5 عمليات توليد وتعديل للصور اليومية. يتجدد الحد تلقائيًا كل 24 ساعة، وتبقى المحادثة النصية غير محدودة.",
   },
   "Delete chat": {
     ru: "Удалить чат",

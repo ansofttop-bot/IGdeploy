@@ -576,25 +576,27 @@ export async function updateMemory(
 }
 
 export async function deleteMemory(token: string, id: string): Promise<void> {
-  const store = readLocalStore();
-  let modified = false;
-  for (const [uid, list] of Object.entries(store)) {
-    if (Array.isArray(list) && list.some((m) => m.id === id)) {
-      store[uid] = list.filter((m) => m.id !== id);
-      modified = true;
-      void deleteSyncedDocs(uid, "memories", { docId: id }).catch(() => {});
-    }
+  const user = await getUserFromToken(token).catch(() => null);
+  if (!user?.id) {
+    throw new Error("Требуется авторизация аккаунта.");
   }
-  if (modified) {
+  const userId = user.id;
+
+  // Delete only the caller's copy. The previous implementation scanned every
+  // user bucket and removed any memory with a matching id, which allowed one
+  // account to erase another account's local memory mirror.
+  const store = readLocalStore();
+  const list = Array.isArray(store[userId]) ? store[userId] : [];
+  const nextList = list.filter((m) => m.id !== id);
+  if (nextList.length !== list.length) {
+    store[userId] = nextList;
     writeLocalStore(store);
   }
-  const user = await getUserFromToken(token).catch(() => null);
-  if (user?.id) {
-    void deleteSyncedDocs(user.id, "memories", { docId: id }).catch(() => {});
-  }
-  invalidateMemoryCache();
 
-  if (isLocalFallbackToken(token) || Date.now() < memoryFirestore429Until) {
+  void deleteSyncedDocs(userId, "memories", { docId: id }).catch(() => {});
+  invalidateMemoryCache(userId);
+
+  if (!user.isJwt || Date.now() < memoryFirestore429Until) {
     return;
   }
   try {

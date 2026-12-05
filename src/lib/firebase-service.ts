@@ -329,6 +329,8 @@ interface StoredLocalAccount {
   salt: string;
   passwordHash: string;
   createdAt: string;
+  /** Stable fallback bearer token; rotating it would orphan server-side user data. */
+  token?: string;
 }
 
 function makeAuthError(code: string, message?: string): Error & { code: string } {
@@ -534,13 +536,13 @@ function getLocalFallbackUser(): any {
   }
 }
 
-function setLocalFallbackUser(uid: string, email: string, name?: string) {
+function setLocalFallbackUser(uid: string, email: string, name?: string, stableToken?: string) {
   const cleanEmail = email.trim();
   const payload = {
     uid,
     email: cleanEmail,
     displayName: name || cleanEmail.split('@')[0] || 'User',
-    token: `local_token_${uid}_${Date.now()}`,
+    token: stableToken || `local_token_${uid}_${Date.now()}`,
   };
   if (typeof window !== 'undefined') {
     try {
@@ -1993,7 +1995,16 @@ export const firebaseClient = {
         if (hash !== acc.passwordHash) {
           return { found: true as const, valid: false as const };
         }
-        const localUser = setLocalFallbackUser(acc.uid, acc.email, acc.displayName);
+        // Reuse the persisted token so server-side memory/sync keep the same
+        // tenant id across sign-ins. Accounts created before this field existed
+        // get a stable token persisted on their first successful login.
+        let stableToken = acc.token;
+        if (!stableToken || !stableToken.startsWith('local_')) {
+          stableToken = `local_token_${acc.uid}_${Date.now()}`;
+          accounts[emailKey] = { ...acc, token: stableToken };
+          writeLocalAccounts(accounts);
+        }
+        const localUser = setLocalFallbackUser(acc.uid, acc.email, acc.displayName, stableToken);
         notifyAuthListeners('SIGNED_IN', localUser);
         return { found: true as const, valid: true as const, user: localUser };
       };

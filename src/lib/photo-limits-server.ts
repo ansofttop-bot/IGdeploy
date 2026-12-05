@@ -2,7 +2,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { getWritableDataDir } from "./server-data-dir";
 
-export const DAILY_PHOTO_LIMIT = 20;
+// Keep this in sync with PROMPT_LIMITS.image in src/lib/prompt-limits.ts and
+// the client-facing copy (5 free photo generations per rolling 24h).
+export const DAILY_PHOTO_LIMIT = 5;
 export const PHOTO_RESET_INTERVAL_MS = 24 * 60 * 60 * 1000;
 
 export type ServerPhotoQuotaState = {
@@ -115,13 +117,20 @@ export function resolvePhotoQuotaActorKey(
   if (authedUid && authedUid.trim()) {
     return `uid:${authedUid.trim()}`;
   }
+  // Anonymous quota must be anchored to the network address first: the device
+  // fingerprint is supplied by the client and can be rotated on every request
+  // to mint unlimited free images. Only fall back to it when no real IP is
+  // available (e.g. a local/offline runtime).
+  const forwarded = request.headers.get("x-forwarded-for") || "";
+  const ip = forwarded.split(",")[0].trim() || request.headers.get("x-real-ip")?.trim() || "";
+  if (ip && ip !== "unknown") {
+    return `ip:${ip.slice(0, 64)}`;
+  }
   const cleanFp = (deviceFp || request.headers.get("x-device-fp") || "").trim();
   if (cleanFp && /^[a-zA-Z0-9_-]{16,128}$/.test(cleanFp)) {
     return `dev:${cleanFp}`;
   }
-  const forwarded = request.headers.get("x-forwarded-for") || "";
-  const ip = forwarded.split(",")[0].trim() || request.headers.get("x-real-ip")?.trim() || "anon";
-  return `ip:${ip.slice(0, 64)}`;
+  return "ip:anon";
 }
 
 export function checkServerPhotoQuota(
@@ -159,6 +168,28 @@ export function consumeServerPhotoQuota(
         : now + PHOTO_RESET_INTERVAL_MS
       : 0;
   const updated: ServerPhotoQuotaState = { used: nextUsed, resetAt: nextResetAt };
+  map.set(actorKey, updated);
+  scheduleFlush();
+  return {
+    used: updated.used,
+    limit: DAILY_PHOTO_LIMIT,
+    resetAt: updated.resetAt,
+  };
+}
+
+/**
+ * Rolls back a reservation made by consumeServerPhotoQuota when the image
+ * generation failed. Keeps the counter honest: users are only charged for
+ * images they actually received.
+ */
+export function releaseServerPhotoQuota(
+  actorKey: string,
+): { used: number; limit: number; resetAt: number } {
+  const now = Date.now();
+  const map = ensureStoreLoaded();
+  const current = normalizeState(map.get(actorKey), now);
+  const nextUsed = Math.max(0, current.used - 1);
+  const updated: ServerPhotoQuotaState = { used: nextUsed, resetAt: 0 };
   map.set(actorKey, updated);
   scheduleFlush();
   return {

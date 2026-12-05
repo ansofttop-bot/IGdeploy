@@ -261,10 +261,20 @@ export async function generateImageWithOpenRouter(params: {
   mode?: "generate" | "edit";
   timeoutMs?: number;
   signal?: AbortSignal;
+  /** Skip paid/studio models and use the free Pollinations backup (anti-abuse fallback). */
+  forcePollinations?: boolean;
 }): Promise<OpenRouterImageResult> {
   const cleanPrompt = normalizePrompt(params.prompt);
   if (!cleanPrompt) {
     throw new Error("Empty image generation prompt.");
+  }
+
+  if (params.forcePollinations) {
+    return await generateImageWithPollinationsBackup(
+      cleanPrompt,
+      params.tier,
+      params.signal,
+    );
   }
 
   const apiKey = getOpenRouterApiKey();
