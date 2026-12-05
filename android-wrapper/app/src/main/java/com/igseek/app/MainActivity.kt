@@ -37,6 +37,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var rootLayout: FrameLayout
     private var splashOverlay: View? = null
     private var splashHidden = false
+    private var pageLoaded = false
     private var bodyBg: Int = Color.parseColor("#F8F8FA")
 
     private var biometricLockOverlay: View? = null
@@ -272,6 +273,18 @@ class MainActivity : AppCompatActivity() {
         fun getRuntime(): String = "apk"
 
         /**
+         * Launch action queued by the home-screen widget ("new_chat"). The web
+         * build polls this once per load / resume and clears it, so a widget tap
+         * while the app is closed still lands on a fresh chat.
+         */
+        @JavascriptInterface
+        fun getWidgetAction(): String {
+            val action = themePrefs.getString(WIDGET_ACTION_KEY, null) ?: return ""
+            themePrefs.edit().remove(WIDGET_ACTION_KEY).apply()
+            return action
+        }
+
+        /**
          * Called by the site as soon as the first real frame is painted.
          * Only then the launch overlay is removed, so the user sees the finished
          * interface instead of a white flash between the launcher and the page.
@@ -399,6 +412,23 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             .start()
+    }
+
+    private fun storeWidgetAction(action: String?) {
+        if (action.isNullOrBlank()) return
+        themePrefs.edit().putString(WIDGET_ACTION_KEY, action).apply()
+        nudgeWidgetAction()
+    }
+
+    private fun nudgeWidgetAction() {
+        if (!pageLoaded) return
+        try {
+            webView.evaluateJavascript(
+                "(function(){try{window.__igseekWidgetPoll&&window.__igseekWidgetPoll()}catch(e){}})()",
+                null,
+            )
+        } catch (_: Exception) {
+        }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -676,6 +706,8 @@ class MainActivity : AppCompatActivity() {
 
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
+                    pageLoaded = true
+                    nudgeWidgetAction()
                     // Fallback in case the site could not reach the JS bridge in time.
                     view?.postDelayed({ hideSplash() }, 350L)
                 }
@@ -730,7 +762,16 @@ class MainActivity : AppCompatActivity() {
         rootLayout.addView(overlay)
 
         setContentView(rootLayout)
+        // A home-screen widget launch ("New chat") is queued before the page
+        // loads; the web build consumes it through the JS bridge once mounted.
+        storeWidgetAction(intent?.getStringExtra(EXTRA_WIDGET_ACTION))
         webView.loadUrl(targetUrl)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        storeWidgetAction(intent.getStringExtra(EXTRA_WIDGET_ACTION))
     }
 
     override fun onResume() {
@@ -789,7 +830,10 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         const val EXTRA_TARGET_URL = "igseek.target_url"
+        const val EXTRA_WIDGET_ACTION = "igseek.widget_action"
+        const val WIDGET_ACTION_NEW_CHAT = "new_chat"
         private const val BIOMETRIC_LOCK_KEY = "igseek:apk:biometricLock"
+        private const val WIDGET_ACTION_KEY = "igseek:widget_action"
     }
 
     override fun onBackPressed() {
