@@ -501,8 +501,8 @@ fun ChatScreen(
                             if (taskCopy.isNotBlank()) clipboard.setText(AnnotatedString(taskCopy))
                             openNativeGoogleTasks(context)
                             viewModel.showToast(
-                                if (isEn) "Reminder saved · opening Google Tasks (title copied)"
-                                else "Напоминание сохранено · открываем Google Tasks (текст скопирован)"
+                                if (isEn) "Local reminder scheduled · opening Google Tasks (title copied)"
+                                else "Локальное напоминание запланировано · открываем Google Tasks (текст скопирован)"
                             )
                         },
                         onConfirmGmailEvent = { email ->
@@ -2166,9 +2166,9 @@ private fun MobileCalendarEventCard(
                     }
                     Text(
                         text = if (event.confirmed) {
-                            if (isEn) "Confirmed · Added to Calendar" else "Подтверждено · Добавлено в календарь"
+                            if (isEn) "Calendar opened · Save the event there" else "Календарь открыт · сохраните событие там"
                         } else {
-                            if (isEn) "Google Calendar · Awaiting confirmation" else "Google Календарь · Ждёт подтверждения"
+                            if (isEn) "Google Calendar · Ready to open" else "Google Календарь · готов к открытию"
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = if (event.confirmed) palette.brand else palette.textMuted
@@ -2218,7 +2218,7 @@ private fun MobileCalendarEventCard(
                     text = if (event.confirmed) {
                         if (isEn) "Open in Calendar Again" else "Открыть в Календаре ещё раз"
                     } else {
-                        if (isEn) "Confirm & Add to Calendar" else "Подтвердить и добавить в Календарь"
+                        if (isEn) "Open Calendar to Save" else "Открыть Calendar и сохранить"
                     },
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold
@@ -2274,9 +2274,9 @@ private fun MobileTaskEventCard(
                     }
                     Text(
                         text = if (task.confirmed) {
-                            if (isEn) "Confirmed · Reminder scheduled" else "Подтверждено · Напоминание создано"
+                            if (isEn) "Copied · Google Tasks opened" else "Скопировано · Google Tasks открыт"
                         } else {
-                            if (isEn) "Google Tasks · Awaiting confirmation" else "Google Tasks · Ждёт подтверждения"
+                            if (isEn) "Google Tasks · Ready to copy" else "Google Tasks · готов к копированию"
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = if (task.confirmed) palette.brand else palette.textMuted
@@ -2319,7 +2319,7 @@ private fun MobileTaskEventCard(
                     text = if (task.confirmed) {
                         if (isEn) "Open Google Tasks" else "Открыть Google Tasks"
                     } else {
-                        if (isEn) "Confirm & Add Task" else "Подтвердить и открыть Tasks"
+                        if (isEn) "Copy & Open Google Tasks" else "Скопировать и открыть Google Tasks"
                     },
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold
@@ -2376,9 +2376,9 @@ private fun MobileGmailEventCard(
                     }
                     Text(
                         text = if (email.confirmed) {
-                            if (isEn) "Opened in Gmail" else "Открыто в Gmail"
+                            if (isEn) "Gmail compose opened" else "Окно создания письма открыто"
                         } else {
-                            if (isEn) "Gmail · Awaiting confirmation" else "Gmail · Ждёт подтверждения"
+                            if (isEn) "Gmail · Ready to open compose" else "Gmail · готов к открытию письма"
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = if (email.confirmed) palette.brand else palette.textMuted
@@ -2421,7 +2421,7 @@ private fun MobileGmailEventCard(
                     text = if (email.confirmed) {
                         if (isEn) "Open in Gmail Again" else "Открыть в Gmail ещё раз"
                     } else {
-                        if (isEn) "Confirm & Open in Gmail" else "Подтвердить и отправить в Gmail"
+                        if (isEn) "Review & Send in Gmail" else "Проверить и отправить в Gmail"
                     },
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold

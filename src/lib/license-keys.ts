@@ -99,6 +99,18 @@ const SELF_VERIFYING_KEY_SECRET = (
   "igseek-self-verifying-license-v1-4fd03e11-fc9e-4fa2-be0f-2768555bf9ec"
 ).trim();
 
+// New keys must only be minted with an operator-configured secret shared with
+// the production verifier. The fallback above is retained for legacy key
+// verification until previously issued keys have been migrated.
+function requireConfiguredLicenseSigningSecret(): void {
+  const configured = (process.env.LICENSE_KEY_SIGNING_SECRET || "").trim();
+  if (Buffer.byteLength(configured, "utf8") < 32) {
+    throw new Error(
+      "Set LICENSE_KEY_SIGNING_SECRET to the same random secret (at least 32 bytes) in the key generator and production before minting new keys.",
+    );
+  }
+}
+
 const DURATION_CODE_TO_DAYS: Record<string, number> = {
   D1: 1,
   D2: 2,
@@ -183,6 +195,7 @@ function computeKeySignature6(prefix6: string): string {
  * that works immediately without rebuilding the APK or redeploying.
  */
 export function generateSignedLicenseKey(durationDays = 30, seed?: string): string {
+  requireConfiguredLicenseSigningSecret();
   const code = DAYS_TO_DURATION_CODE[durationDays] || "M1";
   const randBytes = seed
     ? crypto.createHash("sha256").update(seed, "utf8").digest()

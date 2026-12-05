@@ -89,14 +89,12 @@ async function deliverBrowserPush(payload: PushNotificationPayload): Promise<boo
   if (payload.id && deliveredIds.has(payload.id)) {
     return true;
   }
-  if (payload.id) {
-    deliveredIds.add(payload.id);
-  }
   const tag = `igseek-${payload.source}-${payload.id}`;
   const title = payload.title || sourceTagLabel(payload.source);
   const body = payload.body || "";
 
-  // Always show a clean in-app toast (and queue it on next focus if tab was hidden)
+  // Keep an in-app fallback, but do not mark the push as delivered until the OS
+  // notification API has actually accepted it.
   if (typeof document !== "undefined") {
     toast(title, {
       description: body,
@@ -105,13 +103,13 @@ async function deliverBrowserPush(payload: PushNotificationPayload): Promise<boo
   }
 
   if (!isPushNotificationsEnabled() || !isPushNotificationSupported()) {
-    return true;
+    return false;
   }
   if (Notification.permission === "default") {
     await requestPushNotificationPermission().catch(() => "default");
   }
   if (Notification.permission !== "granted") {
-    return true;
+    return false;
   }
 
   try {
@@ -125,6 +123,7 @@ async function deliverBrowserPush(payload: PushNotificationPayload): Promise<boo
           tag,
           data: { source: payload.source, id: payload.id },
         });
+        if (payload.id) deliveredIds.add(payload.id);
         return true;
       }
     }
@@ -138,6 +137,7 @@ async function deliverBrowserPush(payload: PushNotificationPayload): Promise<boo
       icon: "/apple-touch-icon.png",
       tag,
     });
+    if (payload.id) deliveredIds.add(payload.id);
     return true;
   } catch {
     return false;
